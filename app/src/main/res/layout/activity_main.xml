@@ -1,0 +1,614 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#06070B">
+
+    <WebView
+        android:id="@+id/hiddenMainWebView"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:alpha="0"
+        android:focusable="false"
+        android:focusableInTouchMode="false"
+        android:visibility="invisible" />
+
+    <WebView
+        android:id="@+id/hiddenSsoWebView"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:alpha="0"
+        android:focusable="false"
+        android:focusableInTouchMode="false"
+        android:visibility="invisible" />
+
+    <WebView
+        android:id="@+id/hiddenLiveWebView"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:alpha="0"
+        android:focusable="false"
+        android:focusableInTouchMode="false"
+        android:visibility="invisible" />
+
+    <!-- Vertical Video Ambient Blurred Backdrop -->
+    <ImageView
+        android:id="@+id/ivVerticalBackdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="centerCrop"
+        android:visibility="gone" />
+
+    <View
+        android:id="@+id/scrimVerticalBackdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#AA06070B"
+        android:visibility="gone" />
+
+    <!-- TextureView allows blurred backdrop to shine through around vertical videos -->
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/playerView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/transparent"
+        android:focusable="false"
+        app:resize_mode="fit"
+        app:shutter_background_color="@android:color/transparent"
+        app:surface_type="texture_view"
+        app:use_controller="false" />
+
+    <!-- BTelly-style Native 60fps Scrolling Danmaku Layer -->
+    <com.doutelly.tv.ui.DanmakuOverlayView
+        android:id="@+id/danmakuView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:focusable="false" />
+
+    <ProgressBar
+        android:id="@+id/loadingSpinner"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
+        android:layout_gravity="center"
+        android:indeterminateTint="#FE2C55"
+        android:visibility="visible" />
+
+    <!-- Center Pause / Seek HUD -->
+    <TextView
+        android:id="@+id/tvCenterHud"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_panel"
+        android:paddingHorizontal="28dp"
+        android:paddingVertical="14dp"
+        android:text="⏸ 已暂停"
+        android:textColor="#FFFFFF"
+        android:textSize="26sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Top Status Bar -->
+    <LinearLayout
+        android:id="@+id/topBarOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="28dp"
+        android:paddingTop="18dp">
+
+        <TextView
+            android:id="@+id/tvChannelBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_panel"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="6dp"
+            android:text="🔥 推荐 · 初始化中..."
+            android:textColor="#00F2EA"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvPlayerState"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/bg_panel"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="6dp"
+            android:text="就绪"
+            android:textColor="#CBD5E1"
+            android:textSize="14sp" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/tvEngineStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_panel"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="6dp"
+            android:text="引擎预热中..."
+            android:textColor="#94A3B8"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Bottom Info + Seekable Progress Bar + Quick Action Bar -->
+    <LinearLayout
+        android:id="@+id/bottomOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#9906070B"
+        android:orientation="vertical"
+        android:paddingHorizontal="28dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="16dp">
+
+        <TextView
+            android:id="@+id/tvAuthor"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@抖视 DouTelly"
+            android:textColor="#FFFFFF"
+            android:textSize="21sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvDesc"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:text="正在连接抖音推荐流，请稍候..."
+            android:textColor="#E2E8F0"
+            android:textSize="15sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvStats"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="❤ 0   💬 0   ⭐ 0   ↗ 0"
+                android:textColor="#FE2C55"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/tvTimeProgress"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="00:00 / 00:00"
+                android:textColor="#00F2EA"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/progressPlayback"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="6dp"
+            android:layout_marginTop="8dp"
+            android:max="1000"
+            android:progress="0"
+            android:secondaryProgress="0"
+            android:progressBackgroundTint="#33FFFFFF"
+            android:secondaryProgressTint="#66FFFFFF"
+            android:progressTint="#00F2EA" />
+
+        <!-- Quick Action Bar (shown when paused or on MENU, works on any 5-way remote) -->
+        <LinearLayout
+            android:id="@+id/quickActionBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="start|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <Button
+                android:id="@+id/btnQuickMenu"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_tv_focus"
+                android:paddingHorizontal="16dp"
+                android:text="☰ 频道/直播"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnQuickComments"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_tv_focus"
+                android:paddingHorizontal="16dp"
+                android:text="💬 精选评论"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnQuickDanmaku"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_tv_focus"
+                android:paddingHorizontal="16dp"
+                android:text="🗯️ 弹幕: 开"
+                android:textColor="#00F2EA"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnQuickQuality"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_tv_focus"
+                android:paddingHorizontal="16dp"
+                android:text="📺 画质: 720P极速"
+                android:textColor="#00F2EA"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnQuickResume"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:background="@drawable/bg_tv_focus"
+                android:paddingHorizontal="16dp"
+                android:text="▶ 继续播放"
+                android:textColor="#FE2C55"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvRemoteHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="↑↓ 切视频/直播间  ·  ←→ 拖动进度(±10s)  ·  OK 暂停/工具栏  ·  菜单键 频道/直播/弹幕"
+            android:textColor="#94A3B8"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Branded Cold-Start Splash Overlay -->
+    <LinearLayout
+        android:id="@+id/splashOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#080A12"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:visibility="visible">
+
+        <ImageView
+            android:layout_width="112dp"
+            android:layout_height="112dp"
+            android:src="@drawable/ic_brand_emblem" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="抖视"
+            android:textColor="#FFFFFF"
+            android:textSize="34sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:letterSpacing="0.12"
+            android:text="DOUTELLY · 原生大屏抖音"
+            android:textColor="#00F2EA"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/tvSplashStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="正在连接高速播放引擎..."
+            android:textColor="#94A3B8"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- Left TV Channel & Control Drawer -->
+    <LinearLayout
+        android:id="@+id/drawerMenu"
+        android:layout_width="330dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="start"
+        android:background="#EC0E1018"
+        android:orientation="vertical"
+        android:padding="18dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="10dp"
+                android:src="@drawable/ic_brand_emblem" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="抖视 DouTelly"
+                    android:textColor="#FFFFFF"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="TV 旗舰版 · v1.0.0"
+                    android:textColor="#00F2EA"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <Button
+                    android:id="@+id/btnTabRecommend"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🔥 推荐视频"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnTabLiveHot"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🔴 热门直播"
+                    android:textColor="#FE2C55"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnTabLiveFollow"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="📡 关注直播"
+                    android:textColor="#FE2C55"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnTabFollow"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="⭐ 我的关注"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnTabLikes"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="❤️ 我的喜欢"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnTabSearch"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🔍 搜索视频"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnAccountLogin"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="📱 扫码 / 手机登录"
+                    android:textColor="#FE2C55"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnToggleFilter"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🎞️ 过滤: 全部视频"
+                    android:textColor="#00F2EA"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnToggleDanmaku"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🗯️ 弹幕: 开启"
+                    android:textColor="#00F2EA"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnToggleDanmakuArea"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="📐 弹幕区: 上半屏 (防遮字幕)"
+                    android:textColor="#E2E8F0"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnToggleQuality"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="📺 画质: 720P 极速 (切1080P)"
+                    android:textColor="#00F2EA"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnToggleDecoder"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="⚡ 解码: 硬件解码 (切软解)"
+                    android:textColor="#E2E8F0"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnToggleAutoNext"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🔄 连播: 播完自动下一条"
+                    android:textColor="#E2E8F0"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnRefreshFeed"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🔃 刷新当前频道"
+                    android:textColor="#E2E8F0"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </ScrollView>
+
+        <TextView
+            android:id="@+id/tvLanHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="手机伴侣: http://..."
+            android:textColor="#64748B"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Right Comments Drawer -->
+    <LinearLayout
+        android:id="@+id/drawerComments"
+        android:layout_width="420dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:background="#EC0E1018"
+        android:orientation="vertical"
+        android:padding="20dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvCommentsTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:text="💬 精选评论"
+            android:textColor="#00F2EA"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvCommentsEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="正在加载评论..."
+            android:textColor="#94A3B8"
+            android:textSize="16sp"
+            android:visibility="gone" />
+
+        <ListView
+            android:id="@+id/listComments"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:divider="#22FFFFFF"
+            android:dividerHeight="1dp"
+            android:listSelector="@drawable/bg_tv_focus" />
+    </LinearLayout>
+
+</FrameLayout>
