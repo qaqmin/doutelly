@@ -250,6 +250,17 @@
                 android:textSize="14sp" />
 
             <Button
+                android:id="@+id/btnQuickAuthor"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_tv_focus"
+                android:paddingHorizontal="16dp"
+                android:text="👤 TA的作品"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp" />
+
+            <Button
                 android:id="@+id/btnQuickDanmaku"
                 android:layout_width="wrap_content"
                 android:layout_height="38dp"
@@ -375,7 +386,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="TV 旗舰版 · v1.0.2"
+                    android:text="TV 旗舰版 · v1.1.0"
                     android:textColor="#00F2EA"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -453,6 +464,30 @@
                     android:textSize="15sp" />
 
                 <Button
+                    android:id="@+id/btnTabFavorites"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="📦 我的收藏"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnTabHistory"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🕒 观看历史"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <Button
                     android:id="@+id/btnTabSearch"
                     android:layout_width="match_parent"
                     android:layout_height="42dp"
@@ -487,6 +522,7 @@
                     android:text="🎞️ 过滤: 全部视频"
                     android:textColor="#00F2EA"
                     android:textSize="14sp" />
+
 
                 <Button
                     android:id="@+id/btnToggleDanmaku"

@@ -47,7 +47,10 @@ class MainActivity : AppCompatActivity() {
         LIVE_FOLLOW("📡 关注直播"),
         FOLLOW("⭐ 关注"),
         LIKES("❤️ 喜欢"),
-        SEARCH("🔍 搜索")
+        FAVORITES("📦 收藏"),
+        HISTORY("🕒 历史"),
+        SEARCH("🔍 搜索"),
+        AUTHOR("👤 TA的作品")
     }
 
     enum class ContentFilter(val label: String, val menuLabel: String) {
@@ -67,6 +70,9 @@ class MainActivity : AppCompatActivity() {
     private var currentTab = ChannelTab.RECOMMEND
     private var currentFilter = ContentFilter.ALL
     private var currentSearchKeyword = ""
+    private var currentAuthorSecUid = ""
+    private var currentAuthorName = ""
+    private var autoPlayNext = true
     private var currentUser = DouyinUserInfo(isLoggedIn = false)
     private var isLoadingMore = false
     private var consecutiveFilterRetries = 0
@@ -147,6 +153,10 @@ class MainActivity : AppCompatActivity() {
         setupEngine()
         setupLanServer()
         setupButtons()
+        val prefs = getSharedPreferences("doutelly_prefs", MODE_PRIVATE)
+        autoPlayNext = prefs.getBoolean("auto_play_next", true)
+        player.setAutoNextEnabled(autoPlayNext)
+        binding.btnToggleAutoNext.text = if (autoPlayNext) "🔁 连播: 自动下一条" else "🔂 连播: 单曲循环" 
 
         uiHandler.post(progressUpdater)
     }
@@ -284,6 +294,19 @@ class MainActivity : AppCompatActivity() {
             hideQuickBar()
             openCommentsDrawer()
         }
+        binding.btnQuickAuthor.setOnClickListener {
+            hideQuickBar()
+            val v = videos.getOrNull(currentIndex)
+            if (isLiveTab() || v == null || v.authorSecUid.isBlank()) {
+                Toast.makeText(this, "当前内容暂不支持查看作者作品", Toast.LENGTH_SHORT).show()
+            } else {
+                currentAuthorSecUid = v.authorSecUid
+                currentAuthorName = v.authorName
+                currentTab = ChannelTab.AUTHOR
+                loadCurrentTab(reset = true)
+                Toast.makeText(this, "正在进入 @${v.authorName} 的作品", Toast.LENGTH_SHORT).show()
+            }
+        }
         binding.btnQuickDanmaku.setOnClickListener {
             toggleDanmaku()
         }
@@ -332,6 +355,24 @@ class MainActivity : AppCompatActivity() {
             }
             switchTab(ChannelTab.LIKES)
         }
+        binding.btnTabFavorites.setOnClickListener {
+            closeDrawers()
+            if (!engine.hasSessionCookie()) {
+                Toast.makeText(this, "请先登录抖音账号以查看收藏", Toast.LENGTH_SHORT).show()
+                showLoginDialog()
+                return@setOnClickListener
+            }
+            switchTab(ChannelTab.FAVORITES)
+        }
+        binding.btnTabHistory.setOnClickListener {
+            closeDrawers()
+            if (!engine.hasSessionCookie()) {
+                Toast.makeText(this, "请先登录抖音账号以查看观看历史", Toast.LENGTH_SHORT).show()
+                showLoginDialog()
+                return@setOnClickListener
+            }
+            switchTab(ChannelTab.HISTORY)
+        }
         binding.btnTabSearch.setOnClickListener {
             closeDrawers()
             showSearchDialog()
@@ -342,6 +383,13 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnToggleFilter.setOnClickListener {
             cycleContentFilter()
+        }
+        binding.btnToggleAutoNext.setOnClickListener {
+            autoPlayNext = !autoPlayNext
+            player.setAutoNextEnabled(autoPlayNext)
+            getSharedPreferences("doutelly_prefs", MODE_PRIVATE).edit().putBoolean("auto_play_next", autoPlayNext).apply()
+            binding.btnToggleAutoNext.text = if (autoPlayNext) "🔁 连播: 自动下一条" else "🔂 连播: 单曲循环"
+            Toast.makeText(this, if (autoPlayNext) "已开启自动连播下一条" else "已切换为单条循环播放", Toast.LENGTH_SHORT).show()
         }
         binding.btnToggleDanmaku.setOnClickListener {
             toggleDanmaku()
@@ -476,6 +524,11 @@ class MainActivity : AppCompatActivity() {
                         ChannelTab.LIKES -> {
                             if (currentUser.secUid.isBlank()) currentUser = engine.fetchSelfProfile()
                             if (currentUser.secUid.isNotBlank()) engine.fetchUserLikes(currentUser.secUid) else emptyList()
+                        }
+                        ChannelTab.FAVORITES -> engine.fetchUserCollections(0L)
+                        ChannelTab.HISTORY -> engine.fetchWatchHistory(0L)
+                        ChannelTab.AUTHOR -> {
+                            if (currentAuthorSecUid.isNotBlank()) engine.fetchAuthorVideos(currentAuthorSecUid, 0L) else emptyList()
                         }
                         ChannelTab.SEARCH -> {
                             if (currentSearchKeyword.isNotBlank()) engine.searchVideos(currentSearchKeyword, videos.size) else emptyList()

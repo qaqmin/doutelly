@@ -81,6 +81,8 @@ class DouyinWebEngine(
 
     @Volatile
     private var ssoQrDeferred: CompletableDeferred<QrCodeSession>? = null
+    @Volatile
+    private var searchDeferred: CompletableDeferred<List<DouyinVideo>>? = null
 
     @Volatile
     private var lastCapturedStatus: String = "引擎初始化中..."
@@ -225,26 +227,26 @@ class DouyinWebEngine(
             1 -> {
                 wv.addJavascriptInterface(SsoJsBridge(), "SsoNative")
                 wv.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        Log.i(TAG, "SsoWebView onPageFinished: $url")
-                        if (url != null && url.contains("get_qrcode")) {
-                            view?.evaluateJavascript(
-                                "(function(){ return document.body ? document.body.innerText : ''; })()"
-                            ) { raw ->
-                                handleSsoQrPageText(raw)
-                            }
-                        } else if (url != null && url.startsWith("https://www.douyin.com")) {
-                            CookieManager.getInstance().flush()
-                            Log.i(TAG, "SSO redirect landed on www.douyin.com! hasSession=${hasSessionCookie()}")
-                            val fullCookie = getCurrentCookies()
-                            if (fullCookie.contains("sessionid=") || fullCookie.contains("sid_tt=")) {
-                                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                                    .edit().putString(KEY_SAVED_COOKIE, fullCookie).apply()
-                            }
-                            loadDouyinHome()
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        if (url != null && url.contains("/search/")) {
+                            Log.i(TAG, "SearchWebView onPageStarted: $url")
+                            view?.evaluateJavascript(SEARCH_HOOK_JS, null)
                         }
                     }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (url != null && url.contains("/search/")) {
+                            Log.i(TAG, "SearchWebView onPageFinished: $url")
+                            view?.evaluateJavascript(SEARCH_HOOK_JS, null)
+                        }
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? = filterHeavyRequest(request)
                 }
             }
             2 -> {
@@ -630,12 +632,47 @@ class DouyinWebEngine(
         return DouyinJsonParser.parseFeedVideos(raw)
     }
 
+    suspend fun fetchUserCollections(cursor: Long = 0L): List<DouyinVideo> {
+        val url = "/aweme/v1/web/aweme/listcollection/?device_platform=webapp&aid=6383&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0"
+        val raw = callSignedPostApi(url, "count=18&cursor=$cursor")
+        val list = DouyinJsonParser.parseFeedVideos(raw)
+        Log.i(TAG, "fetchUserCollections len=${raw.length} parsed=${list.size} preview=${raw.take(120)}")
+        return list
+    }
+
+    suspend fun fetchWatchHistory(maxCursor: Long = 0L): List<DouyinVideo> {
+        val url = "/aweme/v1/web/history/read/?device_platform=webapp&aid=6383&channel=channel_pc_web&max_cursor=$maxCursor&count=18&pc_client_type=1&version_code=170400&version_name=17.4.0"
+        val raw = callSignedApi(url)
+        val list = DouyinJsonParser.parseFeedVideos(raw)
+        Log.i(TAG, "fetchWatchHistory len=${raw.length} parsed=${list.size} preview=${raw.take(120)}")
+        return list
+    }
+
+    suspend fun fetchAuthorVideos(secUid: String, maxCursor: Long = 0L): List<DouyinVideo> {
+        val enc = URLEncoder.encode(secUid, "UTF-8")
+        val url = "/aweme/v1/web/aweme/post/?device_platform=webapp&aid=6383&channel=channel_pc_web&sec_user_id=$enc&max_cursor=$maxCursor&count=18&pc_client_type=1&version_code=170400&version_name=17.4.0"
+        val raw = callSignedApi(url)
+        val list = DouyinJsonParser.parseFeedVideos(raw)
+        Log.i(TAG, "fetchAuthorVideos($secUid) len=${raw.length} parsed=${list.size} preview=${raw.take(120)}")
+        return list
+    }
+
     suspend fun searchVideos(keyword: String, offset: Int = 0): List<DouyinVideo> {
         val enc = URLEncoder.encode(keyword, "UTF-8")
-        val url = "/aweme/v1/web/general/search/single/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_general&enable_history=1&keyword=$enc&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=$offset&count=15&pc_client_type=1&version_code=170400&version_name=17.4.0"
-        val raw = callSignedApi(url)
-        Log.i(TAG, "searchVideos($keyword) len=${raw.length} preview=${raw.take(120)}")
-        return DouyinJsonParser.parseFeedVideos(raw)
+        val def = CompletableDeferred<List<DouyinVideo>>()
+        searchDeferred = def
+        val searchPageUrl = "https://www.douyin.com/search/$enc?type=video"
+        mainHandler.post {
+            Log.i(TAG, "Loading official search page: $searchPageUrl")
+            ssoWebView.loadUrl(searchPageUrl)
+        }
+        val list = withTimeoutOrNull(18_000) { def.await() } ?: emptyList()
+        searchDeferred = null
+        mainHandler.post {
+            try { ssoWebView.loadUrl("about:blank") } catch (_: Exception) {}
+        }
+        Log.i(TAG, "searchVideos($keyword) captured=${list.size}")
+        return list
     }
 
     suspend fun fetchComments(awemeId: String): List<DouyinComment> {
@@ -773,6 +810,17 @@ class DouyinWebEngine(
         result
     }
 
+    suspend fun callSignedPostApi(relativeUrl: String, formBody: String): String = withContext(Dispatchers.Main) {
+        val reqId = reqCounter.getAndIncrement()
+        val deferred = CompletableDeferred<String>()
+        pendingRequests[reqId] = deferred
+        val js = "window.__dtCallPost && window.__dtCallPost($reqId, ${JSONObject.quote(relativeUrl)}, ${JSONObject.quote(formBody)});"
+        mainWebView.evaluateJavascript(js, null)
+        val result = withTimeoutOrNull(14_000) { deferred.await() } ?: ""
+        pendingRequests.remove(reqId)
+        result
+    }
+
     suspend fun callLiveSignedApi(relativeOrFullUrl: String): String = withContext(Dispatchers.Main) {
         val reqId = reqCounter.getAndIncrement()
         val deferred = CompletableDeferred<String>()
@@ -857,6 +905,16 @@ class DouyinWebEngine(
         fun onSsoResponse(reqId: Int, status: Int, body: String) {
             Log.d(TAG, "SsoResp req=$reqId status=$status len=${body.length}")
             pendingRequests[reqId]?.complete(body)
+        }
+
+        @JavascriptInterface
+        fun onSearchResponse(url: String, body: String) {
+            val videos = DouyinJsonParser.parseFeedVideos(body)
+            Log.i(TAG, "Passive search captured: ${videos.size} videos len=${body.length} from ${url.take(70)}")
+            if (videos.isNotEmpty()) {
+                searchDeferred?.complete(videos)
+                searchDeferred = null
+            }
         }
     }
 
@@ -959,8 +1017,65 @@ class DouyinWebEngine(
                     DouyinNative.onBridgeResponse(reqId, -1, '');
                 }
             };
+            window.__dtCallPost = function(reqId, url, formBody) {
+                try {
+                    var xhr = new XMLHttpRequest();
+                    xhr.open('POST', url, true);
+                    xhr.withCredentials = true;
+                    xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+                    xhr.onreadystatechange = function() {
+                        if (xhr.readyState === 4) {
+                            DouyinNative.onBridgeResponse(reqId, xhr.status, xhr.responseText || '');
+                        }
+                    };
+                    xhr.onerror = function() { DouyinNative.onBridgeResponse(reqId, 0, ''); };
+                    xhr.send(formBody || '');
+                } catch (e) {
+                    DouyinNative.onBridgeResponse(reqId, -1, '');
+                }
+            };
         })();
     """.trimIndent()
+
+
+    private val SEARCH_HOOK_JS = """
+            (function() {
+                if (window.__dtSearchHooked) return;
+                window.__dtSearchHooked = true;
+                var origOpen = XMLHttpRequest.prototype.open;
+                var origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__dtSUrl = typeof url === 'string' ? url : '';
+                    return origOpen.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function() {
+                    var self = this;
+                    this.addEventListener('load', function() {
+                        try {
+                            var u = self.__dtSUrl || '';
+                            if ((u.indexOf('/search/item') !== -1 || u.indexOf('/general/search/single') !== -1) && self.responseText) {
+                                SsoNative.onSearchResponse(u, self.responseText);
+                            }
+                        } catch (e) {}
+                    });
+                    return origSend.apply(this, arguments);
+                };
+                var origFetch = window.fetch;
+                if (origFetch) {
+                    window.fetch = function(input, init) {
+                        var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                        return origFetch.apply(this, arguments).then(function(resp) {
+                            if (url.indexOf('/search/item') !== -1 || url.indexOf('/general/search/single') !== -1) {
+                                resp.clone().text().then(function(txt) {
+                                    try { SsoNative.onSearchResponse(url, txt); } catch (e) {}
+                                }).catch(function(){});
+                            }
+                            return resp;
+                        });
+                    };
+                }
+            })();
+        """.trimIndent()
 
     private val LIVE_POLYFILL_AND_HOOK_JS = """
         (function() {
