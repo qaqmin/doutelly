@@ -386,7 +386,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="TV 旗舰版 · v1.1.1"
+                    android:text="TV 旗舰版 · v1.2.0"
                     android:textColor="#00F2EA"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -413,6 +413,18 @@
                     android:paddingHorizontal="14dp"
                     android:text="🔥 推荐视频"
                     android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnTabChannel"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🎬 精选分区"
+                    android:textColor="#00F2EA"
                     android:textSize="15sp" />
 
                 <Button
@@ -580,7 +592,7 @@
                     android:background="@drawable/bg_tv_focus"
                     android:gravity="start|center_vertical"
                     android:paddingHorizontal="14dp"
-                    android:text="🔄 检查新版本 (v1.1.1)"
+                    android:text="🔄 检查新版本 (v1.2.0)"
                     android:textColor="#94A3B8"
                     android:textSize="14sp" />
 

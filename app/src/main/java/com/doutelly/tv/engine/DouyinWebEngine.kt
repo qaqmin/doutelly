@@ -625,6 +625,70 @@ class DouyinWebEngine(
         return DouyinJsonParser.parseFeedVideos(raw)
     }
 
+    suspend fun fetchChannelFeed(tagId: String, count: Int = 12): List<DouyinVideo> {
+        val url = "/aweme/v1/web/channel/feed/?device_platform=webapp&aid=6383&channel=channel_pc_web&tag_id=$tagId&count=$count&refresh_index=1&video_type_select=1&pc_client_type=1&version_code=170400&version_name=17.4.0"
+        val raw = callSignedApi(url)
+        val list = DouyinJsonParser.parseFeedVideos(raw)
+        Log.i(TAG, "fetchChannelFeed(tag=$tagId) len=${raw.length} parsed=${list.size} preview=${raw.take(120)}")
+        return list
+    }
+
+    suspend fun fetchVideoDetail(awemeId: String): DouyinVideo? {
+        val url = "/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=$awemeId&pc_client_type=1&version_code=170400&version_name=17.4.0"
+        val raw = callSignedApi(url)
+        val list = DouyinJsonParser.parseFeedVideos(raw)
+        Log.i(TAG, "fetchVideoDetail($awemeId) len=${raw.length} parsed=${list.size} preview=${raw.take(120)}")
+        return list.firstOrNull()
+    }
+
+    suspend fun resolveShareTextToVideo(shareText: String): Pair<DouyinVideo?, String> {
+        val idRegex = Regex("(?:video|note)/(\\d{15,22})")
+        val bareIdRegex = Regex("\\b(\\d{18,20})\\b")
+        val urlRegex = Regex("https?://[\\w./?&=_%#-]+")
+
+        var awemeId = idRegex.find(shareText)?.groupValues?.getOrNull(1).orEmpty()
+        if (awemeId.isBlank()) {
+            val urlMatch = urlRegex.find(shareText)?.value.orEmpty()
+            if (urlMatch.isNotBlank()) {
+                val resolvedUrl = withContext(Dispatchers.IO) {
+                    try {
+                        val client = okhttp3.OkHttpClient.Builder()
+                            .followRedirects(true)
+                            .followSslRedirects(true)
+                            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                            .build()
+                        val req = okhttp3.Request.Builder()
+                            .url(urlMatch)
+                            .header("User-Agent", DESKTOP_UA)
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            resp.request.url.toString()
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Short link resolve err: ${e.message}")
+                        urlMatch
+                    }
+                }
+                Log.i(TAG, "Resolved share URL: $urlMatch -> $resolvedUrl")
+                awemeId = idRegex.find(resolvedUrl)?.groupValues?.getOrNull(1).orEmpty()
+                    .ifBlank { Regex("modal_id=(\\d{15,22})").find(resolvedUrl)?.groupValues?.getOrNull(1).orEmpty() }
+            }
+        }
+        if (awemeId.isBlank()) {
+            awemeId = bareIdRegex.find(shareText)?.groupValues?.getOrNull(1).orEmpty()
+        }
+        if (awemeId.isBlank()) {
+            return null to "未识别到有效的抖音视频链接或视频 ID"
+        }
+        val video = fetchVideoDetail(awemeId)
+        return if (video != null) {
+            video to "已解析 @${video.authorName} 的视频，正在电视播放！"
+        } else {
+            null to "解析视频 $awemeId 失败，请确认链接有效"
+        }
+    }
+
     suspend fun fetchFollowFeed(cursor: Long = 0L): List<DouyinVideo> {
         val url = "/aweme/v1/web/follow/feed/?device_platform=webapp&aid=6383&channel=channel_pc_web&cursor=$cursor&level=1&count=15&pull_type=0&pc_client_type=1&version_code=170400&version_name=17.4.0"
         val raw = callSignedApi(url)

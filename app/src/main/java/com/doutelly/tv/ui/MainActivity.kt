@@ -39,6 +39,14 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "DouTellyMain"
+        private val CHANNEL_MAP = linkedMapOf(
+            "300203" to "📚 知识",
+            "300205" to "🎮 游戏",
+            "300204" to "🍜 美食",
+            "300206" to "🎌 二次元",
+            "300209" to "🎵 音乐",
+            "300207" to "⚽ 体育"
+        )
     }
 
     enum class ChannelTab(val label: String) {
@@ -49,6 +57,7 @@ class MainActivity : AppCompatActivity() {
         LIKES("❤️ 喜欢"),
         FAVORITES("📦 收藏"),
         HISTORY("🕒 历史"),
+        CHANNEL("🎬 精选分区"),
         SEARCH("🔍 搜索"),
         AUTHOR("👤 TA的作品")
     }
@@ -72,6 +81,8 @@ class MainActivity : AppCompatActivity() {
     private var currentSearchKeyword = ""
     private var currentAuthorSecUid = ""
     private var currentAuthorName = ""
+    private var currentChannelTagId = "300203"
+    private var currentChannelName = "知识"
     private var autoPlayNext = true
     private var currentUser = DouyinUserInfo(isLoggedIn = false)
     private var isLoadingMore = false
@@ -270,6 +281,27 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             },
+            onCastLinkReceived = { text, cb ->
+                lifecycleScope.launch {
+                    val (video, msg) = engine.resolveShareTextToVideo(text)
+                    cb(video != null, msg)
+                    if (video != null) {
+                        runOnUiThread {
+                            activeLoginDialog?.dismiss()
+                            closeDrawers()
+                            if (isLiveTab()) {
+                                engine.stopLiveSession()
+                                currentTab = ChannelTab.RECOMMEND
+                            }
+                            videos.removeAll { it.awemeId == video.awemeId }
+                            val insertIdx = if (currentIndex >= 0 && currentIndex < videos.size) currentIndex + 1 else 0
+                            videos.add(insertIdx, video)
+                            playAt(insertIdx)
+                            Toast.makeText(this@MainActivity, "🚀 手机投屏：@${video.authorName}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            },
             onSearchReceived = { keyword ->
                 runOnUiThread {
                     Toast.makeText(this, "手机推送搜索：$keyword", Toast.LENGTH_SHORT).show()
@@ -279,13 +311,18 @@ class MainActivity : AppCompatActivity() {
             },
             onRemoteAction = { action ->
                 runOnUiThread {
-                    when (action) {
-                        "next" -> playNext()
-                        "prev" -> playPrevious()
-                        "play_pause" -> player.togglePlayPause()
-                        "recommend" -> switchTab(ChannelTab.RECOMMEND)
-                        "live_hot" -> switchTab(ChannelTab.LIVE_HOT)
-                        "danmaku" -> toggleDanmaku()
+                    when {
+                        action == "next" -> playNext()
+                        action == "prev" -> playPrevious()
+                        action == "play_pause" -> player.togglePlayPause()
+                        action == "recommend" -> switchTab(ChannelTab.RECOMMEND)
+                        action == "live_hot" -> switchTab(ChannelTab.LIVE_HOT)
+                        action == "danmaku" -> toggleDanmaku()
+                        action.startsWith("channel_") -> {
+                            val tid = action.removePrefix("channel_")
+                            val name = CHANNEL_MAP[tid] ?: "精选"
+                            switchToChannel(tid, name)
+                        }
                     }
                 }
             },
@@ -343,6 +380,10 @@ class MainActivity : AppCompatActivity() {
         // Left Channel Drawer
         binding.btnTabRecommend.setOnClickListener {
             switchTab(ChannelTab.RECOMMEND)
+        }
+        binding.btnTabChannel.setOnClickListener {
+            closeDrawers()
+            showChannelPickerDialog()
         }
         binding.btnTabLiveHot.setOnClickListener {
             switchTab(ChannelTab.LIVE_HOT)
@@ -557,6 +598,7 @@ class MainActivity : AppCompatActivity() {
                         ChannelTab.AUTHOR -> {
                             if (currentAuthorSecUid.isNotBlank()) engine.fetchAuthorVideos(currentAuthorSecUid, 0L) else emptyList()
                         }
+                        ChannelTab.CHANNEL -> engine.fetchChannelFeed(currentChannelTagId, 12)
                         ChannelTab.SEARCH -> {
                             if (currentSearchKeyword.isNotBlank()) engine.searchVideos(currentSearchKeyword, videos.size) else emptyList()
                         }
@@ -862,6 +904,27 @@ class MainActivity : AppCompatActivity() {
         }
         if (closed) showChromeTemporarily(2500L)
         return closed
+    }
+
+    private fun showChannelPickerDialog() {
+        val entries = CHANNEL_MAP.entries.toList()
+        val labels = entries.map { it.value }.toTypedArray()
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("🎬 选择大屏精选分区")
+            .setItems(labels) { _, which ->
+                val e = entries[which]
+                switchToChannel(e.key, e.value)
+            }
+            .show()
+    }
+
+    private fun switchToChannel(tagId: String, name: String) {
+        if (isLiveTab()) engine.stopLiveSession()
+        currentChannelTagId = tagId
+        currentChannelName = name
+        currentTab = ChannelTab.CHANNEL
+        loadCurrentTab(reset = true)
+        Toast.makeText(this, "已切换至 $name 分区", Toast.LENGTH_SHORT).show()
     }
 
     private fun showSearchDialog() {
