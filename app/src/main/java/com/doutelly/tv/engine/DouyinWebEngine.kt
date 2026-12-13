@@ -349,7 +349,7 @@ class DouyinWebEngine(
     }
 
     @Volatile
-    private var activeQrBase: String = "https://sso.douyin.com"
+    private var activeQrBase: String = "passive"
     @Volatile
     private var lastPassivePollBody: String = ""
     @Volatile
@@ -357,15 +357,32 @@ class DouyinWebEngine(
     @Volatile
     private var cachedPassiveQrTimeMs: Long = 0L
 
+    @Volatile
+    var onQrSessionUpdated: ((QrCodeSession) -> Unit)? = null
+    @Volatile
+    var onQrPollStatusUpdated: ((QrPollStatus) -> Unit)? = null
+
+    fun getFreshCachedQr(minRemainingMs: Long = 22_000L): QrCodeSession? {
+        val cached = cachedPassiveQr ?: return null
+        if (!cached.ok) return null
+        val now = System.currentTimeMillis()
+        val exp = if (cached.expireTimeMs > 0L) cached.expireTimeMs else (cachedPassiveQrTimeMs + 58_000L)
+        return if (exp - now >= minRemainingMs) cached else null
+    }
+
+    /**
+     * Pure official WebView QR login: NEVER calls forged /passport/web/get_qrcode XHR (eliminates 4031 risk control).
+     * Relies strictly on Douyin official page SDK + live auto-rotation push from get_qrcode / check_qrconnect.
+     */
     suspend fun startQrLogin(forceRefresh: Boolean = false): QrCodeSession {
         lastPassivePollBody = ""
         if (!forceRefresh) {
-            val cached = cachedPassiveQr
-            val ageMs = System.currentTimeMillis() - cachedPassiveQrTimeMs
-            if (cached != null && cached.ok && ageMs in 0..55_000L) {
-                Log.i(TAG, "Using fresh cached passive QR token=${cached.token.take(10)} ageMs=$ageMs")
+            val fresh = getFreshCachedQr(minRemainingMs = 25_000L)
+            if (fresh != null) {
+                val remSec = ((fresh.expireTimeMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(1L)
+                Log.i(TAG, "Using fresh official QR token=${fresh.token.take(10)} remaining=${remSec}s")
                 activeQrBase = "passive"
-                return cached
+                return fresh
             }
         } else {
             cachedPassiveQr = null
@@ -374,142 +391,222 @@ class DouyinWebEngine(
 
         val passiveDeferred = CompletableDeferred<QrCodeSession>()
         ssoQrDeferred = passiveDeferred
-        mainHandler.post {
-            val clickLoginJs = """
-                (function() {
-                    function clickQrTab() {
-                        var tabs = Array.from(document.querySelectorAll('div,span,li,button'));
-                        var qrTab = tabs.find(function(el) {
-                            var t = (el.innerText || '').trim();
-                            return t === '扫码登录' && el.children.length === 0;
-                        });
-                        if (qrTab) { try { qrTab.click(); } catch(e) {} }
-                        var refreshBtn = tabs.find(function(el) {
-                            var t = (el.innerText || '').trim();
-                            return (t === '刷新二维码' || t === '点击刷新' || t === '刷新') && el.children.length === 0;
-                        });
-                        if (refreshBtn) { try { refreshBtn.click(); } catch(e) {} }
-                    }
-                    var btn = document.querySelector('[data-e2e="login-button"]')
-                        || document.querySelector('#login-pannel button')
-                        || Array.from(document.querySelectorAll('button,a,div')).find(function(el) {
-                            var t = (el.innerText || '').trim();
-                            return t === '登录' && el.offsetWidth > 0 && el.offsetWidth < 200;
-                        });
-                    if (btn) { try { btn.click(); } catch(e) {} }
-                    clickQrTab();
-                    var tries = 0;
-                    var timer = setInterval(function() {
-                        tries++;
-                        clickQrTab();
-                        if (tries >= 8) clearInterval(timer);
-                    }, 500);
-                    return btn ? ('clicked:' + (btn.innerText || btn.tagName)) : 'not_found';
-                })();
-            """.trimIndent()
-            mainWebView.evaluateJavascript(clickLoginJs) { res ->
-                Log.i(TAG, "triggerWebLoginModal -> $res")
-            }
-        }
-        val passiveRes = withTimeoutOrNull(6_000) { passiveDeferred.await() }
+        triggerOfficialQrRefresh(forceToggle = forceRefresh)
+
+        val passiveRes = withTimeoutOrNull(14_000) { passiveDeferred.await() }
         ssoQrDeferred = null
         if (passiveRes != null && passiveRes.ok) {
             activeQrBase = "passive"
             return passiveRes
         }
 
-        val candidates = listOf(
-            "https://sso.douyin.com" to "https://sso.douyin.com/get_qrcode/?service=https%3A%2F%2Fwww.douyin.com&need_logo=false&aid=6383&account_sdk_source=web&language=zh&is_vcd=1",
-            "https://www.douyin.com/passport/web" to "/passport/web/get_qrcode/?service=https%3A%2F%2Fwww.douyin.com&need_logo=false&aid=6383&account_sdk_source=web&language=zh"
-        )
-        var lastErr = "未知错误"
-        for ((base, url) in candidates) {
-            val raw = callSignedApi(url)
-            Log.i(TAG, "startQrLogin($base) len=${raw.length} preview=${raw.take(160)}")
-            if (raw.trimStart().startsWith("{")) {
-                try {
-                    val root = JsonParser.parseString(raw).asJsonObject
-                    val data = root.getAsJsonObject("data")
-                    val token = data?.get("token")?.asString.orEmpty()
-                    val qrUrl = data?.get("qrcode_index_url")?.asString.orEmpty()
-                    val qrBase64 = data?.get("qrcode")?.asString.orEmpty()
-                    if (token.isNotBlank() && (qrUrl.isNotBlank() || qrBase64.isNotBlank())) {
-                        activeQrBase = base
-                        return QrCodeSession(ok = true, token = token, qrUrl = qrUrl, qrBase64 = qrBase64)
-                    } else {
-                        lastErr = data?.get("description")?.asString
-                            ?: root.get("description")?.asString
-                            ?: raw.take(80)
+        val reloadDeferred = CompletableDeferred<QrCodeSession>()
+        ssoQrDeferred = reloadDeferred
+        mainHandler.post {
+            Log.i(TAG, "Reloading official jingxuan page to mount clean QR modal")
+            mainWebView.loadUrl("https://www.douyin.com/jingxuan")
+        }
+        val reloadRes = withTimeoutOrNull(16_000) { reloadDeferred.await() }
+        ssoQrDeferred = null
+        if (reloadRes != null && reloadRes.ok) {
+            activeQrBase = "passive"
+            return reloadRes
+        }
+        return QrCodeSession(ok = false, errorMsg = "官方登录弹窗加载超时，请稍等几秒后重试或使用右侧手机短信登录")
+    }
+
+    private fun triggerOfficialQrRefresh(forceToggle: Boolean) {
+        mainHandler.post {
+            val toggleLiteral = if (forceToggle) "true" else "false"
+            val js = """
+                (function() {
+                    function findElByText(texts) {
+                        var nodes = Array.from(document.querySelectorAll('div,span,li,button,a,p'));
+                        return nodes.find(function(el) {
+                            var t = (el.innerText || '').trim();
+                            return texts.indexOf(t) !== -1 && el.children.length === 0;
+                        });
                     }
-                } catch (e: Exception) {
-                    lastErr = "JSON解析失败: ${e.message}"
-                }
-            } else {
-                lastErr = "返回非JSON(${raw.take(40)})"
+                    function ensureQrModal(toggle) {
+                        var refreshBtn = findElByText(['刷新二维码', '点击刷新', '刷新', '二维码已失效']);
+                        if (refreshBtn) { try { refreshBtn.click(); } catch(e) {} return 'clicked_refresh'; }
+                        var qrTab = findElByText(['扫码登录']);
+                        if (qrTab) {
+                            if (toggle) {
+                                var smsTab = findElByText(['验证码登录', '密码登录']);
+                                if (smsTab) {
+                                    try { smsTab.click(); } catch(e) {}
+                                    setTimeout(function() {
+                                        var q2 = findElByText(['扫码登录']);
+                                        if (q2) { try { q2.click(); } catch(e) {} }
+                                    }, 350);
+                                    return 'toggled_qr_tab';
+                                }
+                            }
+                            try { qrTab.click(); } catch(e) {}
+                            return 'clicked_qr_tab';
+                        }
+                        var loginBtn = document.querySelector('[data-e2e="login-button"]')
+                            || document.querySelector('#login-pannel button')
+                            || Array.from(document.querySelectorAll('button,a,div')).find(function(el) {
+                                var t = (el.innerText || '').trim();
+                                return t === '登录' && el.offsetWidth > 0 && el.offsetWidth < 200;
+                            });
+                        if (loginBtn) { try { loginBtn.click(); } catch(e) {} return 'clicked_login'; }
+                        return 'not_found';
+                    }
+                    var r = ensureQrModal($toggleLiteral);
+                    var tries = 0;
+                    var timer = setInterval(function() {
+                        tries++;
+                        var st = ensureQrModal(false);
+                        if (st === 'clicked_refresh' || st === 'clicked_qr_tab' || tries >= 10) {
+                            clearInterval(timer);
+                        }
+                    }, 800);
+                    return r;
+                })();
+            """.trimIndent()
+            mainWebView.evaluateJavascript(js) { res ->
+                Log.i(TAG, "triggerOfficialQrRefresh(force=$forceToggle) -> $res")
             }
         }
-        return QrCodeSession(ok = false, errorMsg = lastErr)
+    }
+
+    /**
+     * Automated SMS login Step 1: Switch official Douyin login modal to 验证码登录, fill phone, click 获取验证码.
+     */
+    fun triggerSmsSend(phone: String, callback: (Boolean, String) -> Unit) {
+        val clean = phone.filter { it.isDigit() }
+        if (clean.length != 11) {
+            callback(false, "请输入 11 位中国大陆手机号")
+            return
+        }
+        mainHandler.post {
+            val quotedPhone = JSONObject.quote(clean)
+            val js = """
+                (function() {
+                    function setNativeVal(el, val) {
+                        var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                        setter.call(el, val);
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                    function findByText(texts) {
+                        return Array.from(document.querySelectorAll('div,span,li,button,a')).find(function(el) {
+                            var t = (el.innerText || '').trim();
+                            return texts.indexOf(t) !== -1 && el.children.length === 0;
+                        });
+                    }
+                    var loginBtn = document.querySelector('[data-e2e="login-button"]') || findByText(['登录']);
+                    if (loginBtn && !findByText(['验证码登录', '扫码登录'])) { try { loginBtn.click(); } catch(e) {} }
+                    setTimeout(function() {
+                        var smsTab = findByText(['验证码登录']);
+                        if (smsTab) { try { smsTab.click(); } catch(e) {} }
+                        setTimeout(function() {
+                            var phoneInput = document.querySelector('input[placeholder*="手机号"]')
+                                || document.querySelector('input[type="tel"]')
+                                || document.querySelector('input[name*="mobile"]');
+                            if (!phoneInput) return;
+                            phoneInput.focus();
+                            setNativeVal(phoneInput, $quotedPhone);
+                            var agree = document.querySelector('input[type="checkbox"]');
+                            if (agree && !agree.checked) { try { agree.click(); } catch(e) {} }
+                            setTimeout(function() {
+                                var sendBtn = findByText(['获取验证码', '重新获取']);
+                                if (sendBtn) { try { sendBtn.click(); } catch(e) {} }
+                            }, 350);
+                        }, 450);
+                    }, 300);
+                    return 'sms_triggered';
+                })();
+            """.trimIndent()
+            mainWebView.evaluateJavascript(js) { res ->
+                Log.i(TAG, "triggerSmsSend -> $res")
+                callback(true, "已向 $clean 发送验证码请求，请查收抖音官方短信")
+            }
+        }
+    }
+
+    /**
+     * Automated SMS login Step 2: Fill 6-digit SMS code into official Douyin login modal and click 登录.
+     */
+    fun triggerSmsVerify(code: String, callback: (Boolean, String) -> Unit) {
+        val clean = code.filter { it.isDigit() }
+        if (clean.length < 4) {
+            callback(false, "请输入正确的短信验证码")
+            return
+        }
+        mainHandler.post {
+            val quotedCode = JSONObject.quote(clean)
+            val js = """
+                (function() {
+                    function setNativeVal(el, val) {
+                        var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                        setter.call(el, val);
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                    var codeInput = document.querySelector('input[placeholder*="验证码"]')
+                        || Array.from(document.querySelectorAll('input')).find(function(i) {
+                            return (i.placeholder || '').indexOf('验证码') !== -1;
+                        });
+                    if (!codeInput) return 'no_code_input';
+                    codeInput.focus();
+                    setNativeVal(codeInput, $quotedCode);
+                    setTimeout(function() {
+                        var submit = Array.from(document.querySelectorAll('button,div')).find(function(el) {
+                            var t = (el.innerText || '').trim();
+                            return (t === '登录/注册' || t === '登录') && el.offsetWidth > 80;
+                        });
+                        if (submit) { try { submit.click(); } catch(e) {} }
+                    }, 300);
+                    return 'sms_submitted';
+                })();
+            """.trimIndent()
+            mainWebView.evaluateJavascript(js) { res ->
+                Log.i(TAG, "triggerSmsVerify -> $res")
+                if (res?.contains("no_code_input") == true) {
+                    callback(false, "未找到验证码输入框，请先点击发送验证码")
+                } else {
+                    callback(true, "已提交验证码，正在自动同步登录态...")
+                }
+            }
+        }
     }
 
     suspend fun pollQrLogin(token: String): QrPollStatus {
-        if (activeQrBase == "passive") {
-            val body = lastPassivePollBody
-            if (hasSessionCookie()) {
-                val fullCookie = getCurrentCookies()
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putString(KEY_SAVED_COOKIE, fullCookie).apply()
-                return QrPollStatus("3", message = "登录成功！正在同步账号...")
-            }
-            if (body.trimStart().startsWith("{")) {
-                try {
-                    val data = JsonParser.parseString(body).asJsonObject.getAsJsonObject("data")
-                    val st = data?.get("status")?.asString.orEmpty()
-                    return when (st) {
-                        "2", "scanned" -> QrPollStatus("2", message = "已扫码，请在手机上点击确认")
-                        "3", "confirmed" -> QrPollStatus("3", message = "登录成功！正在同步账号...")
-                        "4", "refused" -> QrPollStatus("4", message = "已取消登录")
-                        "5", "expired" -> QrPollStatus("5", message = "二维码已过期，请刷新")
-                        else -> QrPollStatus("1", message = "请打开手机抖音 App 扫码登录")
+        if (hasSessionCookie()) {
+            CookieManager.getInstance().flush()
+            val fullCookie = getCurrentCookies()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putString(KEY_SAVED_COOKIE, fullCookie).apply()
+            return QrPollStatus("3", message = "登录成功！正在同步账号...")
+        }
+        val body = lastPassivePollBody
+        if (body.trimStart().startsWith("{")) {
+            try {
+                val data = JsonParser.parseString(body).asJsonObject.getAsJsonObject("data")
+                val st = data?.get("status")?.asString.orEmpty()
+                return when (st) {
+                    "2", "scanned" -> QrPollStatus("2", message = "已扫码，请在手机上点击确认登录")
+                    "3", "confirmed" -> {
+                        CookieManager.getInstance().flush()
+                        val fullCookie = getCurrentCookies()
+                        if (fullCookie.contains("sessionid=") || fullCookie.contains("sid_tt=")) {
+                            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                                .edit().putString(KEY_SAVED_COOKIE, fullCookie).apply()
+                        }
+                        QrPollStatus("3", message = "登录成功！正在同步账号...")
                     }
-                } catch (_: Exception) {}
-            }
-            return QrPollStatus("1", message = "请打开手机抖音 App 扫码登录")
-        }
-        val encToken = URLEncoder.encode(token, "UTF-8")
-        val pollUrl = if (activeQrBase.contains("passport")) {
-            "/passport/web/check_qrconnect/?service=https%3A%2F%2Fwww.douyin.com&token=$encToken&need_logo=false&aid=6383&account_sdk_source=web&language=zh"
-        } else {
-            "https://sso.douyin.com/check_qrconnect/?service=https%3A%2F%2Fwww.douyin.com&token=$encToken&need_logo=false&aid=6383&account_sdk_source=web&language=zh&is_vcd=1"
-        }
-        val body = callSignedApi(pollUrl)
-        if (!body.trimStart().startsWith("{")) {
-            return QrPollStatus(status = "1", message = "等待扫码...")
-        }
-        return try {
-            val root = JsonParser.parseString(body).asJsonObject
-            val data = root.getAsJsonObject("data")
-            val status = data?.get("status")?.asString.orEmpty()
-            val redirectUrl = data?.get("redirect_url")?.asString.orEmpty()
-            Log.i(TAG, "QR poll status=$status redirect=${redirectUrl.take(60)}")
-            when (status) {
-                "1", "new" -> QrPollStatus("1", message = "请使用抖音 App 扫码登录")
-                "2", "scanned" -> QrPollStatus("2", message = "已扫码，请在手机上点击确认")
-                "3", "confirmed" -> {
-                    if (redirectUrl.isNotBlank()) {
-                        mainHandler.post { ssoWebView.loadUrl(redirectUrl) }
-                    }
-                    QrPollStatus("3", redirectUrl = redirectUrl, message = "登录成功！正在同步账号...")
+                    "4", "refused" -> QrPollStatus("4", message = "手机端已取消登录")
+                    "5", "expired" -> QrPollStatus("5", message = "二维码已过期，正在自动换码...")
+                    else -> QrPollStatus("1", message = "请用手机抖音 App 扫码登录")
                 }
-                "4", "refused" -> QrPollStatus("4", message = "已取消登录")
-                "5", "expired" -> QrPollStatus("5", message = "二维码已过期，请刷新")
-                else -> QrPollStatus("1", message = "等待扫码 ($status)")
-            }
-        } catch (e: Exception) {
-            QrPollStatus("error", message = "轮询异常: ${e.message}")
+            } catch (_: Exception) {}
         }
+        return QrPollStatus("1", message = "请用手机抖音 App 扫码登录")
     }
-
-    // ==================== VOD APIs ====================
 
     suspend fun fetchRecommendFeed(count: Int = 12): List<DouyinVideo> {
         val url = "/aweme/v1/web/tab/feed/?device_platform=webapp&aid=6383&channel=channel_pc_web&tag_id=&share_aweme_id=&live_insert_type=&count=$count&refresh_index=1&video_type_select=1&aweme_pc_rec_raw_data=%7B%22is_client%22%3Afalse%7D&globalwid=&pc_client_type=1&version_code=170400&version_name=17.4.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=131.0.0.0&browser_online=true"
@@ -719,14 +816,36 @@ class DouyinWebEngine(
                     val token = data?.get("token")?.asString.orEmpty()
                     val qrUrl = data?.get("qrcode_index_url")?.asString.orEmpty()
                     val qrBase64 = data?.get("qrcode")?.asString.orEmpty()
+                    val now = System.currentTimeMillis()
+                    val expSec = data?.get("expire_time")?.asLong ?: 0L
+                    val expMs = if (expSec > 1_000_000_000L) expSec * 1000L else (now + 58_000L)
                     if (token.isNotBlank() && (qrUrl.isNotBlank() || qrBase64.isNotBlank())) {
-                        val session = QrCodeSession(ok = true, token = token, qrUrl = qrUrl, qrBase64 = qrBase64)
+                        val session = QrCodeSession(
+                            ok = true,
+                            token = token,
+                            qrUrl = qrUrl,
+                            qrBase64 = qrBase64,
+                            expireTimeMs = expMs
+                        )
+                        val isNewToken = cachedPassiveQr?.token != token
                         cachedPassiveQr = session
-                        cachedPassiveQrTimeMs = System.currentTimeMillis()
+                        cachedPassiveQrTimeMs = now
                         val src = if (url.contains("get_qrcode")) "get_qrcode" else "check_qrconnect"
-                        Log.i(TAG, "Passive QR captured! src=$src token=${token.take(10)} hasUrl=${qrUrl.isNotBlank()} b64Len=${qrBase64.length}")
+                        val remSec = ((expMs - now) / 1000L).coerceAtLeast(1L)
+                        Log.i(TAG, "Passive QR captured! src=$src token=${token.take(10)} rem=${remSec}s new=$isNewToken")
                         ssoQrDeferred?.complete(session)
                         ssoQrDeferred = null
+                        if (isNewToken) {
+                            mainHandler.post { onQrSessionUpdated?.invoke(session) }
+                        }
+                    } else if (url.contains("check_qrconnect")) {
+                        val st = data?.get("status")?.asString.orEmpty()
+                        if (st == "2" || st == "scanned") {
+                            mainHandler.post { onQrPollStatusUpdated?.invoke(QrPollStatus("2", message = "已扫码，请在手机上点击确认登录")) }
+                        } else if (st == "3" || st == "confirmed") {
+                            CookieManager.getInstance().flush()
+                            mainHandler.post { onQrPollStatusUpdated?.invoke(QrPollStatus("3", message = "登录成功！正在同步账号...")) }
+                        }
                     }
                 } catch (_: Exception) {}
             }

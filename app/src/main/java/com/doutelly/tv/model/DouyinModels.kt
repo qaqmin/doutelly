@@ -90,7 +90,8 @@ data class QrCodeSession(
     val token: String = "",
     val qrUrl: String = "",
     val qrBase64: String = "",
-    val errorMsg: String = ""
+    val errorMsg: String = "",
+    val expireTimeMs: Long = 0L
 )
 
 data class QrPollStatus(

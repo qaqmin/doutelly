@@ -375,7 +375,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="TV 旗舰版 · v1.0.1"
+                    android:text="TV 旗舰版 · v1.0.2"
                     android:textColor="#00F2EA"
                     android:textSize="11sp" />
             </LinearLayout>

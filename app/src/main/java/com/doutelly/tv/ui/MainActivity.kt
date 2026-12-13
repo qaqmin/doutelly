@@ -216,23 +216,54 @@ class MainActivity : AppCompatActivity() {
     private fun setupLanServer() {
         lanServer = LanCompanionServer(
             port = 8990,
-            onCookieReceived = { cookie ->
-                runOnUiThread {
-                    Toast.makeText(this, "已收到手机推送的抖音 Cookie，正在登录...", Toast.LENGTH_LONG).show()
-                    engine.injectCookies(cookie)
-                    activeLoginDialog?.dismiss()
-                    lifecycleScope.launch {
-                        delay(2500)
-                        refreshUserProfile()
-                        if (videos.isEmpty() && !isLiveTab()) loadCurrentTab(reset = true)
+            onSmsSendRequested = { phone, cb ->
+                engine.triggerSmsSend(phone, cb)
+            },
+            onSmsVerifyRequested = { code, cb ->
+                engine.triggerSmsVerify(code) { ok, msg ->
+                    cb(ok, msg)
+                    if (ok) {
+                        runOnUiThread {
+                            Toast.makeText(this, "正在验证短信登录...", Toast.LENGTH_SHORT).show()
+                            lifecycleScope.launch {
+                                repeat(12) {
+                                    delay(1500)
+                                    if (engine.hasSessionCookie()) {
+                                        refreshUserProfile()
+                                        Toast.makeText(this@MainActivity, "抖音短信登录成功！", Toast.LENGTH_LONG).show()
+                                        activeLoginDialog?.dismiss()
+                                        loadCurrentTab(reset = true)
+                                        return@launch
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             },
             onSearchReceived = { keyword ->
                 runOnUiThread {
                     Toast.makeText(this, "手机推送搜索：$keyword", Toast.LENGTH_SHORT).show()
+                    activeLoginDialog?.dismiss()
                     performSearch(keyword)
                 }
+            },
+            onRemoteAction = { action ->
+                runOnUiThread {
+                    when (action) {
+                        "next" -> playNext()
+                        "prev" -> playPrevious()
+                        "play_pause" -> player.togglePlayPause()
+                        "recommend" -> switchTab(ChannelTab.RECOMMEND)
+                        "live_hot" -> switchTab(ChannelTab.LIVE_HOT)
+                        "danmaku" -> toggleDanmaku()
+                    }
+                }
+            },
+            getLoginStatusJson = {
+                val logged = engine.hasSessionCookie()
+                val nick = currentUser.nickname.replace("\"", "")
+                """{"loggedIn":$logged,"nickname":"$nick"}"""
             }
         )
         lanServer.start()
@@ -803,44 +834,99 @@ class MainActivity : AppCompatActivity() {
             activeLoginDialog?.dismiss()
         }
 
+        var activeQrExpireMs = 0L
+        var activeQrToken = ""
+        var qrScanned = false
+
+        fun renderQrSession(session: com.doutelly.tv.model.QrCodeSession, isAutoRenew: Boolean = false) {
+            val bmp = if (session.qrUrl.isNotBlank()) {
+                QrBitmapHelper.generateQr(session.qrUrl, 360)
+            } else {
+                QrBitmapHelper.decodeBase64Png(session.qrBase64)
+            }
+            if (bmp == null) {
+                tvQrStatus.text = "二维码生成失败，请点击手动换码"
+                return
+            }
+            progressQr.visibility = View.GONE
+            ivDouyinQr.setImageBitmap(bmp)
+            activeQrToken = session.token
+            activeQrExpireMs = if (session.expireTimeMs > 0L) session.expireTimeMs else (System.currentTimeMillis() + 58_000L)
+            qrScanned = false
+            val remSec = ((activeQrExpireMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(1L)
+            tvQrStatus.text = if (isAutoRenew) {
+                "已自动更新最新二维码（剩余 ${remSec}s）\n请用手机抖音 App 扫码登录"
+            } else {
+                "请用手机抖音 App 扫码登录\n有效期剩余 ${remSec}s（到期自动换码）"
+            }
+        }
+
+        fun onLoginConfirmed() {
+            qrPollJob?.cancel()
+            engine.onQrSessionUpdated = null
+            engine.onQrPollStatusUpdated = null
+            lifecycleScope.launch {
+                tvQrStatus.text = "登录成功！正在同步账号..."
+                delay(1800)
+                refreshUserProfile()
+                Toast.makeText(this@MainActivity, "抖音登录成功！", Toast.LENGTH_LONG).show()
+                activeLoginDialog?.dismiss()
+                loadCurrentTab(reset = true)
+            }
+        }
+
+        engine.onQrSessionUpdated = { newSession ->
+            if (activeLoginDialog?.isShowing == true && newSession.ok && newSession.token != activeQrToken) {
+                renderQrSession(newSession, isAutoRenew = activeQrToken.isNotBlank())
+            }
+        }
+        engine.onQrPollStatusUpdated = { st ->
+            if (activeLoginDialog?.isShowing == true) {
+                when (st.status) {
+                    "2" -> {
+                        qrScanned = true
+                        tvQrStatus.text = "✅ 已扫码！请在手机抖音上点击确认登录"
+                    }
+                    "3" -> onLoginConfirmed()
+                }
+            }
+        }
+
         fun startQrFlow(forceRefresh: Boolean = false) {
             qrPollJob?.cancel()
             progressQr.visibility = View.VISIBLE
             ivDouyinQr.setImageBitmap(null)
-            tvQrStatus.text = "正在获取抖音官方扫码二维码..."
+            activeQrExpireMs = 0L
+            qrScanned = false
+            tvQrStatus.text = if (forceRefresh) "正在获取全新官方二维码..." else "正在同步官方扫码二维码..."
             qrPollJob = lifecycleScope.launch {
                 val session = engine.startQrLogin(forceRefresh = forceRefresh)
-                progressQr.visibility = View.GONE
                 if (!session.ok) {
-                    tvQrStatus.text = "扫码获取失败：${session.errorMsg}\n请使用右侧局域网导入 Cookie"
+                    progressQr.visibility = View.GONE
+                    tvQrStatus.text = "${session.errorMsg}"
                     return@launch
                 }
-                val bmp = if (session.qrUrl.isNotBlank()) {
-                    QrBitmapHelper.generateQr(session.qrUrl, 340)
-                } else {
-                    QrBitmapHelper.decodeBase64Png(session.qrBase64)
-                }
-                if (bmp == null) {
-                    tvQrStatus.text = "二维码生成失败，请点击刷新二维码"
-                    return@launch
-                }
-                ivDouyinQr.setImageBitmap(bmp)
-                tvQrStatus.text = "请打开手机抖音 App 扫描左侧二维码"
+                renderQrSession(session, isAutoRenew = false)
 
                 while (isActive) {
-                    delay(2200)
-                    val poll = engine.pollQrLogin(session.token)
-                    tvQrStatus.text = poll.message
-                    when (poll.status) {
-                        "3" -> {
-                            delay(2500)
-                            refreshUserProfile()
-                            Toast.makeText(this@MainActivity, "抖音扫码登录成功！", Toast.LENGTH_LONG).show()
-                            activeLoginDialog?.dismiss()
-                            loadCurrentTab(reset = true)
-                            return@launch
+                    delay(1000)
+                    val poll = engine.pollQrLogin(activeQrToken)
+                    if (poll.status == "3") {
+                        onLoginConfirmed()
+                        return@launch
+                    }
+                    if (poll.status == "2") {
+                        qrScanned = true
+                        tvQrStatus.text = "✅ 已扫码！请在手机抖音上点击确认登录"
+                        continue
+                    }
+                    if (!qrScanned && activeQrExpireMs > 0L) {
+                        val remSec = (activeQrExpireMs - System.currentTimeMillis()) / 1000L
+                        if (remSec > 3L) {
+                            tvQrStatus.text = "请用手机抖音 App 扫码登录\n有效期剩余 ${remSec}s（到期自动换码）"
+                        } else {
+                            tvQrStatus.text = "二维码即将过期，正在自动续期换码..."
                         }
-                        "4", "5" -> return@launch
                     }
                 }
             }
@@ -852,12 +938,14 @@ class MainActivity : AppCompatActivity() {
             .setView(view)
             .setOnDismissListener {
                 qrPollJob?.cancel()
+                engine.onQrSessionUpdated = null
+                engine.onQrPollStatusUpdated = null
                 activeLoginDialog = null
             }
             .create()
         activeLoginDialog = dialog
         dialog.show()
-        startQrFlow()
+        startQrFlow(forceRefresh = false)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
