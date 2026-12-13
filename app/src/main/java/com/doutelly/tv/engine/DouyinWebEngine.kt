@@ -248,6 +248,14 @@ class DouyinWebEngine(
                         request: WebResourceRequest?
                     ): WebResourceResponse? = filterHeavyRequest(request)
                 }
+                wv.webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                        if (msg != null && msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            Log.d(TAG, "SearchWV Console [ERROR]: ${msg.message()}")
+                        }
+                        return true
+                    }
+                }
             }
             2 -> {
                 wv.addJavascriptInterface(LiveJsBridge(), "LiveNative")
@@ -1040,40 +1048,59 @@ class DouyinWebEngine(
 
     private val SEARCH_HOOK_JS = """
             (function() {
-                if (window.__dtSearchHooked) return;
-                window.__dtSearchHooked = true;
-                var origOpen = XMLHttpRequest.prototype.open;
-                var origSend = XMLHttpRequest.prototype.send;
-                XMLHttpRequest.prototype.open = function(method, url) {
-                    this.__dtSUrl = typeof url === 'string' ? url : '';
-                    return origOpen.apply(this, arguments);
-                };
-                XMLHttpRequest.prototype.send = function() {
-                    var self = this;
-                    this.addEventListener('load', function() {
-                        try {
-                            var u = self.__dtSUrl || '';
-                            if ((u.indexOf('/search/item') !== -1 || u.indexOf('/general/search/single') !== -1) && self.responseText) {
-                                SsoNative.onSearchResponse(u, self.responseText);
-                            }
-                        } catch (e) {}
-                    });
-                    return origSend.apply(this, arguments);
-                };
-                var origFetch = window.fetch;
-                if (origFetch) {
-                    window.fetch = function(input, init) {
-                        var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-                        return origFetch.apply(this, arguments).then(function(resp) {
-                            if (url.indexOf('/search/item') !== -1 || url.indexOf('/general/search/single') !== -1) {
-                                resp.clone().text().then(function(txt) {
-                                    try { SsoNative.onSearchResponse(url, txt); } catch (e) {}
-                                }).catch(function(){});
-                            }
-                            return resp;
-                        });
+                if (!Object.hasOwn) {
+                    Object.hasOwn = function(obj, prop) { return Object.prototype.hasOwnProperty.call(obj, prop); };
+                }
+                if (!Array.prototype.at) {
+                    Array.prototype.at = function(n) { n = Math.trunc(n) || 0; if (n < 0) n += this.length; return (n < 0 || n >= this.length) ? undefined : this[n]; };
+                }
+                if (!String.prototype.replaceAll) {
+                    String.prototype.replaceAll = function(str, newStr) {
+                        if (Object.prototype.toString.call(str).toLowerCase() === '[object regexp]') return this.replace(str, newStr);
+                        return this.split(str).join(newStr);
                     };
                 }
+                if (!window.__dtSearchHooked) {
+                    window.__dtSearchHooked = true;
+                    var origOpen = XMLHttpRequest.prototype.open;
+                    var origSend = XMLHttpRequest.prototype.send;
+                    XMLHttpRequest.prototype.open = function(method, url) {
+                        this.__dtSUrl = typeof url === 'string' ? url : '';
+                        return origOpen.apply(this, arguments);
+                    };
+                    XMLHttpRequest.prototype.send = function() {
+                        var self = this;
+                        this.addEventListener('load', function() {
+                            try {
+                                var u = self.__dtSUrl || '';
+                                if ((u.indexOf('/search/item') !== -1 || u.indexOf('/general/search/single') !== -1 || u.indexOf('/search/single') !== -1) && self.responseText) {
+                                    SsoNative.onSearchResponse(u, self.responseText);
+                                }
+                            } catch (e) {}
+                        });
+                        return origSend.apply(this, arguments);
+                    };
+                    var origFetch = window.fetch;
+                    if (origFetch) {
+                        window.fetch = function(input, init) {
+                            var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                            return origFetch.apply(this, arguments).then(function(resp) {
+                                if (url.indexOf('/search/item') !== -1 || url.indexOf('/general/search/single') !== -1 || url.indexOf('/search/single') !== -1) {
+                                    resp.clone().text().then(function(txt) {
+                                        try { SsoNative.onSearchResponse(url, txt); } catch (e) {}
+                                    }).catch(function(){});
+                                }
+                                return resp;
+                            });
+                        };
+                    }
+                }
+                try {
+                    var rd = document.getElementById('RENDER_DATA');
+                    if (rd && rd.textContent && rd.textContent.length > 200) {
+                        SsoNative.onSearchResponse('ssr_render_data', decodeURIComponent(rd.textContent));
+                    }
+                } catch (e) {}
             })();
         """.trimIndent()
 

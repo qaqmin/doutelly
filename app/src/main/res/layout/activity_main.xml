@@ -386,7 +386,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="TV 旗舰版 · v1.1.0"
+                    android:text="TV 旗舰版 · v1.1.1"
                     android:textColor="#00F2EA"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -570,6 +570,18 @@
                     android:paddingHorizontal="14dp"
                     android:text="⚡ 解码: 硬件解码 (切软解)"
                     android:textColor="#E2E8F0"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnCheckUpdate"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🔄 检查新版本 (v1.1.1)"
+                    android:textColor="#94A3B8"
                     android:textSize="14sp" />
 
                 <Button

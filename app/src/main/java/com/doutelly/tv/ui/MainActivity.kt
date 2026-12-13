@@ -156,7 +156,26 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("doutelly_prefs", MODE_PRIVATE)
         autoPlayNext = prefs.getBoolean("auto_play_next", true)
         player.setAutoNextEnabled(autoPlayNext)
-        binding.btnToggleAutoNext.text = if (autoPlayNext) "🔁 连播: 自动下一条" else "🔂 连播: 单曲循环" 
+        binding.btnToggleAutoNext.text = if (autoPlayNext) "🔁 连播: 自动下一条" else "🔂 连播: 单曲循环"
+
+        val savedDanmaku = prefs.getBoolean("danmaku_enabled", true)
+        binding.danmakuView.danmakuEnabled = savedDanmaku
+        binding.btnToggleDanmaku.text = if (savedDanmaku) "🗯️ 弹幕: 开启" else "🗯️ 弹幕: 关闭"
+        binding.btnQuickDanmaku.text = if (savedDanmaku) "🗯️ 弹幕: 开" else "🗯️ 弹幕: 关"
+
+        val savedHalf = prefs.getBoolean("danmaku_half", true)
+        binding.danmakuView.halfScreenOnly = savedHalf
+        binding.btnToggleDanmakuArea.text = if (savedHalf) "📐 弹幕区: 上半屏 (防遮字幕)" else "📐 弹幕区: 全屏滚动"
+
+        val filterOrd = prefs.getInt("content_filter", 0).coerceIn(0, ContentFilter.values().lastIndex)
+        currentFilter = ContentFilter.values()[filterOrd]
+        binding.btnToggleFilter.text = currentFilter.menuLabel
+
+        if (prefs.getBoolean("prefer_1080p", false)) {
+            val is1080 = player.toggleQualityMode()
+            binding.btnToggleQuality.text = if (is1080) "📺 画质: 1080P 高清 (切720P)" else "📺 画质: 720P 极速 (切1080P)"
+            binding.btnQuickQuality.text = if (is1080) "📺 画质: 1080P高清" else "📺 画质: 720P极速"
+        }
 
         uiHandler.post(progressUpdater)
     }
@@ -397,6 +416,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnToggleDanmakuArea.setOnClickListener {
             val half = !binding.danmakuView.halfScreenOnly
             binding.danmakuView.halfScreenOnly = half
+            getSharedPreferences("doutelly_prefs", MODE_PRIVATE).edit().putBoolean("danmaku_half", half).apply()
             binding.btnToggleDanmakuArea.text = if (half) "📐 弹幕区: 上半屏 (防遮字幕)" else "📐 弹幕区: 全屏滚动"
             Toast.makeText(this, if (half) "弹幕区：上半屏（防遮挡字幕）" else "弹幕区：全屏滚动", Toast.LENGTH_SHORT).show()
         }
@@ -407,6 +427,10 @@ class MainActivity : AppCompatActivity() {
             val isSw = player.toggleDecoderMode()
             binding.btnToggleDecoder.text = if (isSw) "⚡ 解码: 软件解码 (切硬解)" else "⚡ 解码: 硬件解码 (切软解)"
             Toast.makeText(this, if (isSw) "已切换为软件解码" else "已切换为硬件解码", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnCheckUpdate.setOnClickListener {
+            closeDrawers()
+            checkGithubUpdate()
         }
         binding.btnToggleAutoNext.setOnClickListener {
             val next = !player.autoNext
@@ -432,6 +456,7 @@ class MainActivity : AppCompatActivity() {
     private fun cycleContentFilter() {
         val values = ContentFilter.values()
         currentFilter = values[(currentFilter.ordinal + 1) % values.size]
+        getSharedPreferences("doutelly_prefs", MODE_PRIVATE).edit().putInt("content_filter", currentFilter.ordinal).apply()
         binding.btnToggleFilter.text = currentFilter.menuLabel
         consecutiveFilterRetries = 0
         Toast.makeText(this, "内容过滤：${currentFilter.label}", Toast.LENGTH_SHORT).show()
@@ -444,6 +469,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleDanmaku() {
         val enabled = !binding.danmakuView.danmakuEnabled
         binding.danmakuView.danmakuEnabled = enabled
+        getSharedPreferences("doutelly_prefs", MODE_PRIVATE).edit().putBoolean("danmaku_enabled", enabled).apply()
         binding.btnToggleDanmaku.text = if (enabled) "🗯️ 弹幕: 开启" else "🗯️ 弹幕: 关闭"
         binding.btnQuickDanmaku.text = if (enabled) "🗯️ 弹幕: 开" else "🗯️ 弹幕: 关"
         Toast.makeText(this, if (enabled) "已开启弹幕" else "已关闭弹幕", Toast.LENGTH_SHORT).show()
@@ -451,6 +477,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleQuality() {
         val is1080 = player.toggleQualityMode()
+        getSharedPreferences("doutelly_prefs", MODE_PRIVATE).edit().putBoolean("prefer_1080p", is1080).apply()
         binding.btnToggleQuality.text = if (is1080) "📺 画质: 1080P 高清 (切720P)" else "📺 画质: 720P 极速 (切1080P)"
         binding.btnQuickQuality.text = if (is1080) "📺 画质: 1080P高清" else "📺 画质: 720P极速"
         Toast.makeText(this, if (is1080) "已切至 1080P 高清" else "已切至 720P 极速缓冲", Toast.LENGTH_SHORT).show()
@@ -1071,6 +1098,49 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun checkGithubUpdate() {
+        Toast.makeText(this, "正在检查 GitHub 最新版本...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val req = okhttp3.Request.Builder()
+                    .url("https://api.github.com/repos/qaqmin/doutelly/releases/latest")
+                    .header("User-Agent", "DouTelly-TV")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful || body.isBlank()) {
+                        runOnUiThread { Toast.makeText(this@MainActivity, "检查更新失败 (HTTP ${resp.code})", Toast.LENGTH_SHORT).show() }
+                        return@launch
+                    }
+                    val obj = com.google.gson.JsonParser.parseString(body).asJsonObject
+                    val latestTag = obj.get("tag_name")?.asString.orEmpty()
+                    val notes = obj.get("body")?.asString.orEmpty().take(400)
+                    val curVer = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+                    val isNewer = latestTag.isNotBlank() && latestTag.removePrefix("v") != curVer.removePrefix("v")
+                    Log.i(TAG, "checkGithubUpdate current=v$curVer latest=$latestTag newer=$isNewer")
+                    runOnUiThread {
+                        if (isNewer) {
+                            AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                .setTitle("发现新版本 $latestTag (当前 v$curVer)")
+                                .setMessage(notes.ifBlank { "前往 github.com/qaqmin/doutelly/releases 下载最新正式版。" })
+                                .setPositiveButton("知道了", null)
+                                .show()
+                        } else {
+                            Toast.makeText(this@MainActivity, "当前已是最新版本 (v$curVer)", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "checkGithubUpdate err: ${e.message}")
+                runOnUiThread { Toast.makeText(this@MainActivity, "检查更新超时，请稍后再试", Toast.LENGTH_SHORT).show() }
+            }
+        }
     }
 
     override fun onDestroy() {
