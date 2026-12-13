@@ -352,31 +352,43 @@ class DouyinWebEngine(
     private var activeQrBase: String = "https://sso.douyin.com"
     @Volatile
     private var lastPassivePollBody: String = ""
+    @Volatile
+    private var cachedPassiveQr: QrCodeSession? = null
+    @Volatile
+    private var cachedPassiveQrTimeMs: Long = 0L
 
-    suspend fun startQrLogin(): QrCodeSession {
+    suspend fun startQrLogin(forceRefresh: Boolean = false): QrCodeSession {
         lastPassivePollBody = ""
+        if (!forceRefresh) {
+            val cached = cachedPassiveQr
+            val ageMs = System.currentTimeMillis() - cachedPassiveQrTimeMs
+            if (cached != null && cached.ok && ageMs in 0..55_000L) {
+                Log.i(TAG, "Using fresh cached passive QR token=${cached.token.take(10)} ageMs=$ageMs")
+                activeQrBase = "passive"
+                return cached
+            }
+        } else {
+            cachedPassiveQr = null
+            cachedPassiveQrTimeMs = 0L
+        }
+
         val passiveDeferred = CompletableDeferred<QrCodeSession>()
         ssoQrDeferred = passiveDeferred
         mainHandler.post {
             val clickLoginJs = """
                 (function() {
-                    function findAndSendQr() {
+                    function clickQrTab() {
                         var tabs = Array.from(document.querySelectorAll('div,span,li,button'));
                         var qrTab = tabs.find(function(el) {
                             var t = (el.innerText || '').trim();
                             return t === '扫码登录' && el.children.length === 0;
                         });
                         if (qrTab) { try { qrTab.click(); } catch(e) {} }
-
-                        var imgs = Array.from(document.querySelectorAll('img'));
-                        for (var i = 0; i < imgs.length; i++) {
-                            var s = imgs[i].getAttribute('src') || '';
-                            if (s.indexOf('data:image/png;base64,') === 0 && s.length > 500) {
-                                DouyinNative.onDomQrCaptured(s);
-                                return true;
-                            }
-                        }
-                        return false;
+                        var refreshBtn = tabs.find(function(el) {
+                            var t = (el.innerText || '').trim();
+                            return (t === '刷新二维码' || t === '点击刷新' || t === '刷新') && el.children.length === 0;
+                        });
+                        if (refreshBtn) { try { refreshBtn.click(); } catch(e) {} }
                     }
                     var btn = document.querySelector('[data-e2e="login-button"]')
                         || document.querySelector('#login-pannel button')
@@ -385,12 +397,12 @@ class DouyinWebEngine(
                             return t === '登录' && el.offsetWidth > 0 && el.offsetWidth < 200;
                         });
                     if (btn) { try { btn.click(); } catch(e) {} }
+                    clickQrTab();
                     var tries = 0;
                     var timer = setInterval(function() {
                         tries++;
-                        if (findAndSendQr() || tries >= 20) {
-                            clearInterval(timer);
-                        }
+                        clickQrTab();
+                        if (tries >= 8) clearInterval(timer);
                     }, 500);
                     return btn ? ('clicked:' + (btn.innerText || btn.tagName)) : 'not_found';
                 })();
@@ -399,7 +411,7 @@ class DouyinWebEngine(
                 Log.i(TAG, "triggerWebLoginModal -> $res")
             }
         }
-        val passiveRes = withTimeoutOrNull(12_000) { passiveDeferred.await() }
+        val passiveRes = withTimeoutOrNull(6_000) { passiveDeferred.await() }
         ssoQrDeferred = null
         if (passiveRes != null && passiveRes.ok) {
             activeQrBase = "passive"
@@ -682,13 +694,6 @@ class DouyinWebEngine(
 
     inner class MainJsBridge {
         @JavascriptInterface
-        fun onDomQrCaptured(dataUrl: String) {
-            Log.i(TAG, "DOM QR captured! len=${dataUrl.length}")
-            ssoQrDeferred?.complete(QrCodeSession(ok = true, token = "dom_modal", qrBase64 = dataUrl))
-            ssoQrDeferred = null
-        }
-
-        @JavascriptInterface
         fun onBridgeResponse(reqId: Int, status: Int, body: String) {
             Log.d(TAG, "BridgeResp req=$reqId status=$status len=${body.length}")
             pendingRequests[reqId]?.complete(body)
@@ -704,8 +709,10 @@ class DouyinWebEngine(
                     updateStatus("已捕获推荐流 (${videos.size}条)")
                     mainHandler.post { onPassiveFeedCaptured(videos) }
                 }
-            } else if (url.contains("get_qrcode")) {
-                Log.i(TAG, "Passive get_qrcode captured len=${body.length} preview=${body.take(160)}")
+            } else if (url.contains("get_qrcode") || url.contains("check_qrconnect")) {
+                if (url.contains("check_qrconnect")) {
+                    lastPassivePollBody = body
+                }
                 try {
                     val root = JsonParser.parseString(body).asJsonObject
                     val data = root.getAsJsonObject("data")
@@ -713,13 +720,15 @@ class DouyinWebEngine(
                     val qrUrl = data?.get("qrcode_index_url")?.asString.orEmpty()
                     val qrBase64 = data?.get("qrcode")?.asString.orEmpty()
                     if (token.isNotBlank() && (qrUrl.isNotBlank() || qrBase64.isNotBlank())) {
-                        ssoQrDeferred?.complete(QrCodeSession(ok = true, token = token, qrUrl = qrUrl, qrBase64 = qrBase64))
+                        val session = QrCodeSession(ok = true, token = token, qrUrl = qrUrl, qrBase64 = qrBase64)
+                        cachedPassiveQr = session
+                        cachedPassiveQrTimeMs = System.currentTimeMillis()
+                        val src = if (url.contains("get_qrcode")) "get_qrcode" else "check_qrconnect"
+                        Log.i(TAG, "Passive QR captured! src=$src token=${token.take(10)} hasUrl=${qrUrl.isNotBlank()} b64Len=${qrBase64.length}")
+                        ssoQrDeferred?.complete(session)
                         ssoQrDeferred = null
                     }
                 } catch (_: Exception) {}
-            } else if (url.contains("check_qrconnect")) {
-                Log.i(TAG, "Passive check_qrconnect: ${body.take(120)}")
-                lastPassivePollBody = body
             }
         }
     }

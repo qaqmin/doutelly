@@ -803,13 +803,13 @@ class MainActivity : AppCompatActivity() {
             activeLoginDialog?.dismiss()
         }
 
-        fun startQrFlow() {
+        fun startQrFlow(forceRefresh: Boolean = false) {
             qrPollJob?.cancel()
             progressQr.visibility = View.VISIBLE
             ivDouyinQr.setImageBitmap(null)
             tvQrStatus.text = "正在获取抖音官方扫码二维码..."
             qrPollJob = lifecycleScope.launch {
-                val session = engine.startQrLogin()
+                val session = engine.startQrLogin(forceRefresh = forceRefresh)
                 progressQr.visibility = View.GONE
                 if (!session.ok) {
                     tvQrStatus.text = "扫码获取失败：${session.errorMsg}\n请使用右侧局域网导入 Cookie"
@@ -819,6 +819,10 @@ class MainActivity : AppCompatActivity() {
                     QrBitmapHelper.generateQr(session.qrUrl, 340)
                 } else {
                     QrBitmapHelper.decodeBase64Png(session.qrBase64)
+                }
+                if (bmp == null) {
+                    tvQrStatus.text = "二维码生成失败，请点击刷新二维码"
+                    return@launch
                 }
                 ivDouyinQr.setImageBitmap(bmp)
                 tvQrStatus.text = "请打开手机抖音 App 扫描左侧二维码"
@@ -842,7 +846,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnRefreshQr.setOnClickListener { startQrFlow() }
+        btnRefreshQr.setOnClickListener { startQrFlow(forceRefresh = true) }
 
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_NoActionBar)
             .setView(view)
