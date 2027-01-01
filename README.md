@@ -9,6 +9,17 @@
   Media3 原生硬解 · B视机风格 60fps 滚动弹幕 · 竖屏氛围模糊背景 · 蓝光原画直播 · 双轨扫码/局域网登录
 </p>
 
+<p align="center">
+  <a href="https://github.com/qaqmin/doutelly/releases/latest">
+    <img alt="Latest Release" src="https://img.shields.io/github/v/release/qaqmin/doutelly?style=flat&color=blue">
+  </a>
+  <a href="https://github.com/qaqmin/doutelly/actions/workflows/android-ci.yml">
+    <img alt="Android CI" src="https://github.com/qaqmin/doutelly/actions/workflows/android-ci.yml/badge.svg">
+  </a>
+  <img alt="API" src="https://img.shields.io/badge/API-23%2B-brightgreen">
+  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.1-purple">
+</p>
+
 ---
 
 ## 核心特性
@@ -46,6 +57,15 @@
 ```bash
 ./gradlew assembleRelease
 ```
+
+## `*Telly` 客厅大屏全家桶
+
+| 项目 | 平台 | 简介 |
+| :--- | :--- | :--- |
+| **[BTelly（B视机）](https://github.com/qaqmin/btelly)** | Android TV / 车机 | 第三方 Bilibili 大屏客户端 · 双内核 · 弹幕评论 · 空降助手 |
+| **[LiveTelly（视界频道）](https://github.com/qaqmin/livetelly)** | Android TV | 轻量级电视直播 + 视界影院点播 + 手机 `:8989` 遥控 |
+| **DouTelly（抖视）** *（当前仓库）* | Android TV | 原生大屏抖音客户端 · Media3 硬解 · 60fps 滚动弹幕 · 蓝光直播 |
+| **[GuoTelly（果视）](https://github.com/qaqmin/guotelly)** | Android TV & 手机 | 纯 Kotlin 零 JNI 红果短剧双端客户端 · 云同步 · `:8991` 遥控 |
 
 ## 许可与声明
 
