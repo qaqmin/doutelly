@@ -38,6 +38,11 @@ data class DouyinVideo(
     }
 }
 
+data class LiveStreamLine(
+    val label: String,
+    val url: String
+)
+
 data class DouyinLiveRoom(
     val roomId: String,
     val webRid: String,
@@ -49,17 +54,38 @@ data class DouyinLiveRoom(
     val hlsUrls: Map<String, String>,
     val flvUrls: Map<String, String>
 ) {
-    fun buildStreamUrls(prefer1080p: Boolean): List<String> {
-        // Live streams ALWAYS prioritize ORIGIN / FULL_HD1 (1080P 60fps 蓝光/原画) for sharp TV viewing!
-        // HTTP-FLV carries the native 60fps high-bitrate feed; HLS serves as instant fallback.
-        val highOrder = listOf("ORIGIN", "FULL_HD1", "HD1", "SD1", "SD2")
-        val out = linkedSetOf<String>()
-        highOrder.forEach { k -> flvUrls[k]?.takeIf { it.startsWith("http") }?.let { out.add(it) } }
-        highOrder.forEach { k -> hlsUrls[k]?.takeIf { it.startsWith("http") }?.let { out.add(it) } }
-        flvUrls.values.filter { it.startsWith("http") }.forEach { out.add(it) }
-        hlsUrls.values.filter { it.startsWith("http") }.forEach { out.add(it) }
-        return out.toList()
+    fun buildStreamLines(prefer1080p: Boolean): List<LiveStreamLine> {
+        val order = if (prefer1080p) {
+            listOf("ORIGIN", "FULL_HD1", "HD1", "SD1", "SD2")
+        } else {
+            listOf("FULL_HD1", "ORIGIN", "HD1", "SD1", "SD2")
+        }
+        val labelMap = mapOf(
+            "ORIGIN" to "原画",
+            "FULL_HD1" to "蓝光",
+            "HD1" to "超清",
+            "SD1" to "高清",
+            "SD2" to "标清",
+            "DEFAULT" to "默认"
+        )
+        val seen = hashSetOf<String>()
+        val lines = mutableListOf<LiveStreamLine>()
+
+        fun addLine(key: String, proto: String, url: String?) {
+            if (url.isNullOrBlank() || !url.startsWith("http") || !seen.add(url)) return
+            val nice = labelMap[key] ?: key
+            lines.add(LiveStreamLine("$nice·$proto", url))
+        }
+
+        order.forEach { k -> addLine(k, "FLV", flvUrls[k]) }
+        order.forEach { k -> addLine(k, "HLS", hlsUrls[k]) }
+        flvUrls.forEach { (k, u) -> addLine(k, "FLV", u) }
+        hlsUrls.forEach { (k, u) -> addLine(k, "HLS", u) }
+        return lines
     }
+
+    fun buildStreamUrls(prefer1080p: Boolean): List<String> =
+        buildStreamLines(prefer1080p).map { it.url }
 }
 
 data class DouyinDanmaku(
@@ -74,7 +100,11 @@ data class DouyinComment(
     val userName: String,
     val text: String,
     val diggCount: Long,
-    val ipLabel: String
+    val ipLabel: String,
+    val replyCount: Long = 0L,
+    val createTime: Long = 0L,
+    val labelText: String = "",
+    val isReply: Boolean = false
 )
 
 data class DouyinUserInfo(
@@ -101,6 +131,23 @@ data class QrPollStatus(
 )
 
 object DouyinJsonParser {
+
+    private val VIDEO_PATH_ID_REGEX = Regex("(?:video|note)/(\\d{15,22})")
+    private val MODAL_ID_REGEX = Regex("modal_id=(\\d{15,22})")
+    private val BARE_ID_REGEX = Regex("\\b(\\d{18,20})\\b")
+    private val URL_REGEX = Regex("https?://[\\w./?&=_%#-]+")
+
+    fun extractDirectAwemeId(text: String): String {
+        if (text.isBlank()) return ""
+        return VIDEO_PATH_ID_REGEX.find(text)?.groupValues?.getOrNull(1).orEmpty()
+            .ifBlank { MODAL_ID_REGEX.find(text)?.groupValues?.getOrNull(1).orEmpty() }
+            .ifBlank { BARE_ID_REGEX.find(text)?.groupValues?.getOrNull(1).orEmpty() }
+    }
+
+    fun extractFirstHttpUrl(text: String): String {
+        if (text.isBlank()) return ""
+        return URL_REGEX.find(text)?.value.orEmpty()
+    }
 
     fun parseFeedVideos(rawJson: String): List<DouyinVideo> {
         if (rawJson.isBlank() || !rawJson.trimStart().startsWith("{")) return emptyList()
@@ -147,13 +194,15 @@ object DouyinJsonParser {
 
         val urlList = mutableListOf<String>()
         playAddr?.getAsJsonArray("url_list")?.forEach { u ->
-            val s = u.asString.orEmpty()
+            val s = try { u.asString } catch (_: Exception) { "" }
             if (s.startsWith("http")) urlList.add(s)
         }
         videoObj.getAsJsonArray("bit_rate")?.forEach { br ->
-            br.asJsonObject?.obj("play_addr")?.getAsJsonArray("url_list")?.forEach { u ->
-                val s = u.asString.orEmpty()
-                if (s.startsWith("http")) urlList.add(s)
+            if (br.isJsonObject) {
+                br.asJsonObject.obj("play_addr")?.getAsJsonArray("url_list")?.forEach { u ->
+                    val s = try { u.asString } catch (_: Exception) { "" }
+                    if (s.startsWith("http")) urlList.add(s)
+                }
             }
         }
         if (uri.isBlank() && urlList.isEmpty()) return null
@@ -300,22 +349,30 @@ object DouyinJsonParser {
         }
     }
 
-    fun parseComments(rawJson: String): List<DouyinComment> {
+    fun parseComments(rawJson: String, asReplies: Boolean = false): List<DouyinComment> {
         if (rawJson.isBlank() || !rawJson.trimStart().startsWith("{")) return emptyList()
         return try {
             val root = JsonParser.parseString(rawJson).asJsonObject
             val list = mutableListOf<DouyinComment>()
             root.getAsJsonArray("comments")?.forEach { el ->
-                val obj = el.asJsonObject ?: return@forEach
+                if (!el.isJsonObject) return@forEach
+                val obj = el.asJsonObject
                 val text = obj.str("text")
                 if (text.isNotBlank()) {
+                    val label = obj.str("label_text").ifBlank {
+                        if (obj.integer("is_author_digged") == 1) "作者赞过" else ""
+                    }
                     list.add(
                         DouyinComment(
                             cid = obj.str("cid"),
                             userName = obj.obj("user")?.str("nickname").orEmpty().ifBlank { "热心网友" },
                             text = text,
                             diggCount = obj.lng("digg_count"),
-                            ipLabel = obj.str("ip_label")
+                            ipLabel = obj.str("ip_label"),
+                            replyCount = obj.lng("reply_comment_total"),
+                            createTime = obj.lng("create_time"),
+                            labelText = label,
+                            isReply = asReplies
                         )
                     )
                 }

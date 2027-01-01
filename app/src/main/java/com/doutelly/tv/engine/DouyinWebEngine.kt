@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -37,8 +39,8 @@ import java.util.concurrent.atomic.AtomicInteger
 class DouyinWebEngine(
     private val context: Context,
     private val mainWebView: WebView,
-    private val ssoWebView: WebView,
-    private val liveWebView: WebView,
+    private val auxiliaryHost: ViewGroup,
+    private val lowRamMode: Boolean = false,
     private val onPassiveFeedCaptured: (List<DouyinVideo>) -> Unit,
     private val onPassiveLiveCaptured: (List<DouyinLiveRoom>) -> Unit,
     private val onLiveDanmakuReceived: (String) -> Unit,
@@ -90,13 +92,113 @@ class DouyinWebEngine(
     @Volatile
     private var currentLiveWebRid: String = ""
 
+    private var searchWebView: WebView? = null
+    private var liveWebView: WebView? = null
+
     @SuppressLint("SetJavaScriptEnabled")
     fun init() {
         restoreSavedCookies()
         setupWebView(mainWebView, mode = 0)
-        setupWebView(ssoWebView, mode = 1)
-        setupWebView(liveWebView, mode = 2)
         loadDouyinHome()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun obtainSearchWebView(): WebView {
+        searchWebView?.let { return it }
+        val wv = createAuxiliaryWebView()
+        setupWebView(wv, mode = 1)
+        searchWebView = wv
+        Log.i(TAG, "Lazy-created searchWebView")
+        return wv
+    }
+
+    private fun releaseSearchWebView() {
+        mainHandler.post {
+            val wv = searchWebView ?: return@post
+            searchWebView = null
+            destroyAuxiliaryWebView(wv, "searchWebView")
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun obtainLiveWebView(): WebView {
+        liveWebView?.let { return it }
+        val wv = createAuxiliaryWebView()
+        setupWebView(wv, mode = 2)
+        liveWebView = wv
+        Log.i(TAG, "Lazy-created liveWebView")
+        return wv
+    }
+
+    private fun releaseLiveWebView() {
+        mainHandler.post {
+            val wv = liveWebView ?: return@post
+            liveWebView = null
+            destroyAuxiliaryWebView(wv, "liveWebView")
+        }
+    }
+
+    private fun createAuxiliaryWebView(): WebView {
+        return WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(1, 1)
+            alpha = 0f
+            isFocusable = false
+            isFocusableInTouchMode = false
+            visibility = View.INVISIBLE
+            auxiliaryHost.addView(this)
+        }
+    }
+
+    private fun destroyAuxiliaryWebView(wv: WebView, name: String) {
+        try {
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            wv.onPause()
+            wv.clearHistory()
+            wv.clearCache(false)
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.destroy()
+            Log.i(TAG, "Destroyed $name to reclaim RAM")
+        } catch (e: Exception) {
+            Log.w(TAG, "Error destroying $name: ${e.message}")
+        }
+    }
+
+    fun trimMemory() {
+        mainHandler.post {
+            try {
+                if (searchDeferred == null) {
+                    searchWebView?.let {
+                        searchWebView = null
+                        destroyAuxiliaryWebView(it, "idle-searchWebView")
+                    }
+                }
+                if (currentLiveWebRid.isBlank() && !isLiveEngineReady) {
+                    liveWebView?.let {
+                        liveWebView = null
+                        destroyAuxiliaryWebView(it, "idle-liveWebView")
+                    }
+                }
+                mainWebView.clearCache(false)
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun destroy() {
+        mainHandler.post {
+            searchWebView?.let {
+                searchWebView = null
+                destroyAuxiliaryWebView(it, "searchWebView")
+            }
+            liveWebView?.let {
+                liveWebView = null
+                destroyAuxiliaryWebView(it, "liveWebView")
+            }
+            try {
+                mainWebView.stopLoading()
+                mainWebView.destroy()
+            } catch (_: Exception) {}
+        }
     }
 
     fun getStatusSummary(): String = lastCapturedStatus
@@ -118,27 +220,34 @@ class DouyinWebEngine(
 
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
-        val domains = listOf("https://www.douyin.com", "https://sso.douyin.com", "https://live.douyin.com", "https://douyin.com")
-        cleaned.split(";").forEach { part ->
-            val kv = part.trim()
-            if (kv.contains("=")) {
-                domains.forEach { domain ->
-                    cm.setCookie(domain, "$kv; Path=/; Domain=.douyin.com")
+        cm.removeAllCookies {
+            val domains = listOf("https://www.douyin.com", "https://sso.douyin.com", "https://live.douyin.com", "https://douyin.com")
+            cleaned.split(";").forEach { part ->
+                val kv = part.trim()
+                if (kv.contains("=")) {
+                    domains.forEach { domain ->
+                        cm.setCookie(domain, "$kv; Path=/; Domain=.douyin.com")
+                    }
                 }
             }
+            cm.flush()
+            cachedPassiveQr = null
+            cachedPassiveQrTimeMs = 0L
+            Log.i(TAG, "Injected cookie string (len=${cleaned.length}), reloading engine")
+            loadDouyinHome()
         }
-        cm.flush()
-        Log.i(TAG, "Injected cookie string (len=${cleaned.length}), reloading engine")
-        loadDouyinHome()
     }
 
-    fun clearCookiesAndLogout() {
+    fun clearCookiesAndLogout(onCleared: (() -> Unit)? = null) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_SAVED_COOKIE).apply()
+        cachedPassiveQr = null
+        cachedPassiveQrTimeMs = 0L
         val cm = CookieManager.getInstance()
         cm.removeAllCookies {
             cm.flush()
             loadDouyinHome()
+            onCleared?.let { mainHandler.post(it) }
         }
     }
 
@@ -642,13 +751,9 @@ class DouyinWebEngine(
     }
 
     suspend fun resolveShareTextToVideo(shareText: String): Pair<DouyinVideo?, String> {
-        val idRegex = Regex("(?:video|note)/(\\d{15,22})")
-        val bareIdRegex = Regex("\\b(\\d{18,20})\\b")
-        val urlRegex = Regex("https?://[\\w./?&=_%#-]+")
-
-        var awemeId = idRegex.find(shareText)?.groupValues?.getOrNull(1).orEmpty()
+        var awemeId = DouyinJsonParser.extractDirectAwemeId(shareText)
         if (awemeId.isBlank()) {
-            val urlMatch = urlRegex.find(shareText)?.value.orEmpty()
+            val urlMatch = DouyinJsonParser.extractFirstHttpUrl(shareText)
             if (urlMatch.isNotBlank()) {
                 val resolvedUrl = withContext(Dispatchers.IO) {
                     try {
@@ -671,12 +776,8 @@ class DouyinWebEngine(
                     }
                 }
                 Log.i(TAG, "Resolved share URL: $urlMatch -> $resolvedUrl")
-                awemeId = idRegex.find(resolvedUrl)?.groupValues?.getOrNull(1).orEmpty()
-                    .ifBlank { Regex("modal_id=(\\d{15,22})").find(resolvedUrl)?.groupValues?.getOrNull(1).orEmpty() }
+                awemeId = DouyinJsonParser.extractDirectAwemeId(resolvedUrl)
             }
-        }
-        if (awemeId.isBlank()) {
-            awemeId = bareIdRegex.find(shareText)?.groupValues?.getOrNull(1).orEmpty()
         }
         if (awemeId.isBlank()) {
             return null to "未识别到有效的抖音视频链接或视频 ID"
@@ -736,13 +837,11 @@ class DouyinWebEngine(
         val searchPageUrl = "https://www.douyin.com/search/$enc?type=video"
         mainHandler.post {
             Log.i(TAG, "Loading official search page: $searchPageUrl")
-            ssoWebView.loadUrl(searchPageUrl)
+            obtainSearchWebView().loadUrl(searchPageUrl)
         }
         val list = withTimeoutOrNull(18_000) { def.await() } ?: emptyList()
         searchDeferred = null
-        mainHandler.post {
-            try { ssoWebView.loadUrl("about:blank") } catch (_: Exception) {}
-        }
+        releaseSearchWebView()
         Log.i(TAG, "searchVideos($keyword) captured=${list.size}")
         return list
     }
@@ -752,6 +851,13 @@ class DouyinWebEngine(
         val raw = callSignedApi(url)
         Log.i(TAG, "fetchComments($awemeId) len=${raw.length}")
         return DouyinJsonParser.parseComments(raw)
+    }
+
+    suspend fun fetchCommentReplies(awemeId: String, commentId: String): List<DouyinComment> {
+        val url = "/aweme/v1/web/comment/list/reply/?device_platform=webapp&aid=6383&channel=channel_pc_web&item_id=$awemeId&comment_id=$commentId&cursor=0&count=10&item_type=0&pc_client_type=1&version_code=170400&version_name=17.4.0"
+        val raw = callSignedApi(url)
+        Log.i(TAG, "fetchCommentReplies($awemeId, $commentId) len=${raw.length}")
+        return DouyinJsonParser.parseComments(raw, asReplies = true)
     }
 
     suspend fun fetchDanmaku(awemeId: String, durationMs: Long): List<DouyinDanmaku> {
@@ -766,13 +872,13 @@ class DouyinWebEngine(
     // ==================== LIVE APIs ====================
 
     suspend fun ensureLiveEngineReady(): Boolean {
-        if (isLiveEngineReady) return true
+        if (isLiveEngineReady && liveWebView != null) return true
         val def = CompletableDeferred<Boolean>()
         liveReadyDeferred = def
         mainHandler.post {
             currentLiveWebRid = ""
             updateStatus("正在预热抖音直播引擎...")
-            liveWebView.loadUrl("https://live.douyin.com/")
+            obtainLiveWebView().loadUrl("https://live.douyin.com/")
         }
         val ok = withTimeoutOrNull(25_000) { def.await() } ?: isLiveEngineReady
         liveReadyDeferred = null
@@ -832,20 +938,18 @@ class DouyinWebEngine(
     }
 
     fun attachLiveRoomDanmaku(webRid: String) {
-        if (webRid.isBlank()) return
+        if (webRid.isBlank() || lowRamMode) return
         currentLiveWebRid = webRid
         mainHandler.post {
             Log.i(TAG, "Attaching live room danmaku bridge: https://live.douyin.com/$webRid")
-            liveWebView.loadUrl("https://live.douyin.com/$webRid")
+            obtainLiveWebView().loadUrl("https://live.douyin.com/$webRid")
         }
     }
 
     fun stopLiveSession() {
         currentLiveWebRid = ""
         isLiveEngineReady = false
-        mainHandler.post {
-            liveWebView.loadUrl("about:blank")
-        }
+        releaseLiveWebView()
     }
 
     suspend fun fetchSelfProfile(): DouyinUserInfo {
@@ -894,11 +998,12 @@ class DouyinWebEngine(
     }
 
     suspend fun callLiveSignedApi(relativeOrFullUrl: String): String = withContext(Dispatchers.Main) {
+        val wv = liveWebView ?: obtainLiveWebView()
         val reqId = reqCounter.getAndIncrement()
         val deferred = CompletableDeferred<String>()
         pendingRequests[reqId] = deferred
         val js = "window.__dtLiveCall && window.__dtLiveCall($reqId, ${JSONObject.quote(relativeOrFullUrl)});"
-        liveWebView.evaluateJavascript(js, null)
+        wv.evaluateJavascript(js, null)
         val result = withTimeoutOrNull(14_000) { deferred.await() } ?: ""
         pendingRequests.remove(reqId)
         result

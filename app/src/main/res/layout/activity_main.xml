@@ -3,7 +3,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#06070B">
+    android:background="#05070C">
 
     <WebView
         android:id="@+id/hiddenMainWebView"
@@ -14,17 +14,9 @@
         android:focusableInTouchMode="false"
         android:visibility="invisible" />
 
-    <WebView
-        android:id="@+id/hiddenSsoWebView"
-        android:layout_width="1dp"
-        android:layout_height="1dp"
-        android:alpha="0"
-        android:focusable="false"
-        android:focusableInTouchMode="false"
-        android:visibility="invisible" />
-
-    <WebView
-        android:id="@+id/hiddenLiveWebView"
+    <!-- On-demand host for lazy searchWebView & liveWebView (saves ~150MB RAM on 1-2GB boxes) -->
+    <FrameLayout
+        android:id="@+id/auxiliaryWebViewHost"
         android:layout_width="1dp"
         android:layout_height="1dp"
         android:alpha="0"
@@ -44,7 +36,7 @@
         android:id="@+id/scrimVerticalBackdrop"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#AA06070B"
+        android:background="#A805070C"
         android:visibility="gone" />
 
     <!-- TextureView allows blurred backdrop to shine through around vertical videos -->
@@ -59,37 +51,45 @@
         app:surface_type="texture_view"
         app:use_controller="false" />
 
-    <!-- BTelly-style Native 60fps Scrolling Danmaku Layer -->
+    <!-- Native 60fps Scrolling Danmaku Layer -->
     <com.doutelly.tv.ui.DanmakuOverlayView
         android:id="@+id/danmakuView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:focusable="false" />
 
+    <!-- Transparent Touch / Tablet Gesture Surface -->
+    <View
+        android:id="@+id/touchGestureLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:focusable="false"
+        android:focusableInTouchMode="false" />
+
     <ProgressBar
         android:id="@+id/loadingSpinner"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
+        android:layout_width="50dp"
+        android:layout_height="50dp"
         android:layout_gravity="center"
-        android:indeterminateTint="#FE2C55"
+        android:indeterminateTint="#00F2EA"
         android:visibility="visible" />
 
-    <!-- Center Pause / Seek HUD -->
+    <!-- Center Obsidian Glass HUD (Pause / Seek / Volume / Brightness / 2x Speed) -->
     <TextView
         android:id="@+id/tvCenterHud"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:background="@drawable/bg_panel"
+        android:background="@drawable/bg_glass_capsule"
         android:paddingHorizontal="28dp"
         android:paddingVertical="14dp"
         android:text="⏸ 已暂停"
         android:textColor="#FFFFFF"
-        android:textSize="26sp"
+        android:textSize="24sp"
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- Top Status Bar -->
+    <!-- Top Apple tvOS Frosted Glass Status Capsules -->
     <LinearLayout
         android:id="@+id/topBarOverlay"
         android:layout_width="match_parent"
@@ -97,32 +97,33 @@
         android:layout_gravity="top"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="28dp"
-        android:paddingTop="18dp">
+        android:paddingHorizontal="24dp"
+        android:paddingTop="16dp">
 
         <TextView
             android:id="@+id/tvChannelBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_panel"
-            android:paddingHorizontal="14dp"
+            android:background="@drawable/bg_glass_capsule"
+            android:clickable="true"
+            android:paddingHorizontal="15dp"
             android:paddingVertical="6dp"
             android:text="🔥 推荐 · 初始化中..."
             android:textColor="#00F2EA"
-            android:textSize="16sp"
+            android:textSize="15sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvPlayerState"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:background="@drawable/bg_panel"
-            android:paddingHorizontal="12dp"
+            android:layout_marginStart="10dp"
+            android:background="@drawable/bg_glass_capsule"
+            android:paddingHorizontal="13dp"
             android:paddingVertical="6dp"
             android:text="就绪"
-            android:textColor="#CBD5E1"
-            android:textSize="14sp" />
+            android:textColor="#E2E8F0"
+            android:textSize="13sp" />
 
         <View
             android:layout_width="0dp"
@@ -133,30 +134,34 @@
             android:id="@+id/tvEngineStatus"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_panel"
-            android:paddingHorizontal="12dp"
+            android:background="@drawable/bg_glass_capsule"
+            android:paddingHorizontal="13dp"
             android:paddingVertical="6dp"
             android:text="引擎预热中..."
             android:textColor="#94A3B8"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- Bottom Info + Seekable Progress Bar + Quick Action Bar -->
+    <!-- Bottom Cinematic Scrim + Seekable Progress Bar + Quick Action Bar -->
     <LinearLayout
         android:id="@+id/bottomOverlay"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="#9906070B"
+        android:background="@drawable/bg_bottom_scrim"
         android:orientation="vertical"
-        android:paddingHorizontal="28dp"
-        android:paddingTop="12dp"
+        android:paddingHorizontal="24dp"
+        android:paddingTop="28dp"
         android:paddingBottom="16dp">
 
         <TextView
             android:id="@+id/tvAuthor"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:shadowColor="#AA000000"
+            android:shadowDx="0"
+            android:shadowDy="2"
+            android:shadowRadius="4"
             android:text="@抖视 DouTelly"
             android:textColor="#FFFFFF"
             android:textSize="21sp"
@@ -169,6 +174,10 @@
             android:layout_marginTop="4dp"
             android:ellipsize="end"
             android:maxLines="2"
+            android:shadowColor="#AA000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="3"
             android:text="正在连接抖音推荐流，请稍候..."
             android:textColor="#E2E8F0"
             android:textSize="15sp" />
@@ -208,97 +217,125 @@
             android:id="@+id/progressPlayback"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
-            android:layout_height="6dp"
+            android:layout_height="5dp"
             android:layout_marginTop="8dp"
             android:max="1000"
             android:progress="0"
-            android:secondaryProgress="0"
             android:progressBackgroundTint="#33FFFFFF"
-            android:secondaryProgressTint="#66FFFFFF"
-            android:progressTint="#00F2EA" />
+            android:progressTint="#00F2EA"
+            android:secondaryProgress="0"
+            android:secondaryProgressTint="#66FFFFFF" />
 
-        <!-- Quick Action Bar (shown when paused or on MENU, works on any 5-way remote) -->
-        <LinearLayout
+        <!-- Quick Action Bar (scrollable on portrait tablets, focusable on any TV remote) -->
+        <HorizontalScrollView
             android:id="@+id/quickActionBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:gravity="start|center_vertical"
-            android:orientation="horizontal"
+            android:scrollbars="none"
             android:visibility="gone">
 
-            <Button
-                android:id="@+id/btnQuickMenu"
+            <LinearLayout
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_tv_focus"
-                android:paddingHorizontal="16dp"
-                android:text="☰ 频道/直播"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" />
+                android:layout_height="wrap_content"
+                android:gravity="start|center_vertical"
+                android:orientation="horizontal">
 
-            <Button
-                android:id="@+id/btnQuickComments"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_tv_focus"
-                android:paddingHorizontal="16dp"
-                android:text="💬 精选评论"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" />
+                <Button
+                    android:id="@+id/btnQuickMenu"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:paddingHorizontal="14dp"
+                    android:text="☰ 频道/直播"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp" />
 
-            <Button
-                android:id="@+id/btnQuickAuthor"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_tv_focus"
-                android:paddingHorizontal="16dp"
-                android:text="👤 TA的作品"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" />
+                <Button
+                    android:id="@+id/btnQuickComments"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:paddingHorizontal="14dp"
+                    android:text="💬 精选评论"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp" />
 
-            <Button
-                android:id="@+id/btnQuickDanmaku"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_tv_focus"
-                android:paddingHorizontal="16dp"
-                android:text="🗯️ 弹幕: 开"
-                android:textColor="#00F2EA"
-                android:textSize="14sp" />
+                <Button
+                    android:id="@+id/btnQuickAuthor"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:paddingHorizontal="14dp"
+                    android:text="👤 TA的作品"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp" />
 
-            <Button
-                android:id="@+id/btnQuickQuality"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_tv_focus"
-                android:paddingHorizontal="16dp"
-                android:text="📺 画质: 720P极速"
-                android:textColor="#00F2EA"
-                android:textSize="14sp" />
+                <Button
+                    android:id="@+id/btnQuickSpeed"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:paddingHorizontal="14dp"
+                    android:text="⚡ 1.0x"
+                    android:textColor="#FBBF24"
+                    android:textSize="13sp" />
 
-            <Button
-                android:id="@+id/btnQuickResume"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:background="@drawable/bg_tv_focus"
-                android:paddingHorizontal="16dp"
-                android:text="▶ 继续播放"
-                android:textColor="#FE2C55"
-                android:textSize="14sp" />
-        </LinearLayout>
+                <Button
+                    android:id="@+id/btnQuickDanmaku"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:paddingHorizontal="14dp"
+                    android:text="🗯️ 弹幕: 开"
+                    android:textColor="#00F2EA"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/btnQuickQuality"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:paddingHorizontal="14dp"
+                    android:text="📺 画质: 720P极速"
+                    android:textColor="#00F2EA"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/btnQuickProfiles"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:paddingHorizontal="14dp"
+                    android:text="👥 切号"
+                    android:textColor="#E2E8F0"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/btnQuickResume"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:paddingHorizontal="16dp"
+                    android:text="▶ 继续播放"
+                    android:textColor="#FE2C55"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </HorizontalScrollView>
 
         <TextView
             android:id="@+id/tvRemoteHint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="↑↓ 切视频/直播间  ·  ←→ 拖动进度(±10s)  ·  OK 暂停/工具栏  ·  菜单键 频道/直播/弹幕"
+            android:text="↑↓ 切视频/直播  ·  ←→ 拖动进度  ·  OK 暂停/工具栏  ·  菜单键 频道/多账号  ·  触屏支持上下滑切集与长按2x"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
     </LinearLayout>
@@ -308,7 +345,7 @@
         android:id="@+id/splashOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#080A12"
+        android:background="#06080F"
         android:gravity="center"
         android:orientation="vertical"
         android:visibility="visible">
@@ -328,13 +365,14 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/tvSplashBrandSub"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:letterSpacing="0.12"
-            android:text="DOUTELLY · 原生大屏抖音"
+            android:letterSpacing="0.08"
+            android:text="DOUTELLY · 原生大屏 &amp; 平板抖音 · github.com/qaqmin/doutelly"
             android:textColor="#00F2EA"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/tvSplashStatus"
@@ -346,13 +384,13 @@
             android:textSize="14sp" />
     </LinearLayout>
 
-    <!-- Left TV Channel & Control Drawer -->
+    <!-- Left Apple tvOS Obsidian Channel & Control Drawer -->
     <LinearLayout
         android:id="@+id/drawerMenu"
-        android:layout_width="330dp"
+        android:layout_width="340dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
-        android:background="#EC0E1018"
+        android:background="@drawable/bg_glass_drawer"
         android:orientation="vertical"
         android:padding="18dp"
         android:visibility="gone">
@@ -384,9 +422,10 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/tvDrawerVersion"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="TV 旗舰版 · v1.2.0"
+                    android:text="TV &amp; 平板旗舰版 · v1.6.0"
                     android:textColor="#00F2EA"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -512,6 +551,18 @@
                     android:textSize="15sp" />
 
                 <Button
+                    android:id="@+id/btnFamilyProfiles"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="👥 谁在观看？(家庭多账号)"
+                    android:textColor="#38BDF8"
+                    android:textSize="14sp" />
+
+                <Button
                     android:id="@+id/btnAccountLogin"
                     android:layout_width="match_parent"
                     android:layout_height="42dp"
@@ -535,6 +586,17 @@
                     android:textColor="#00F2EA"
                     android:textSize="14sp" />
 
+                <Button
+                    android:id="@+id/btnToggleSpeed"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="⚡ 倍速: 1.0x"
+                    android:textColor="#FBBF24"
+                    android:textSize="14sp" />
 
                 <Button
                     android:id="@+id/btnToggleDanmaku"
@@ -580,7 +642,31 @@
                     android:background="@drawable/bg_tv_focus"
                     android:gravity="start|center_vertical"
                     android:paddingHorizontal="14dp"
-                    android:text="⚡ 解码: 硬件解码 (切软解)"
+                    android:text="⚡ 解码: 硬件解码 (看门狗护航)"
+                    android:textColor="#E2E8F0"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnToggleLowRam"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🧠 内存模式: 标准性能"
+                    android:textColor="#E2E8F0"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnToggleAutoNext"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="5dp"
+                    android:background="@drawable/bg_tv_focus"
+                    android:gravity="start|center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🔁 连播: 自动下一条"
                     android:textColor="#E2E8F0"
                     android:textSize="14sp" />
 
@@ -592,20 +678,20 @@
                     android:background="@drawable/bg_tv_focus"
                     android:gravity="start|center_vertical"
                     android:paddingHorizontal="14dp"
-                    android:text="🔄 检查新版本 (v1.2.0)"
-                    android:textColor="#94A3B8"
+                    android:text="🚀 国内镜像检查更新"
+                    android:textColor="#00F2EA"
                     android:textSize="14sp" />
 
                 <Button
-                    android:id="@+id/btnToggleAutoNext"
+                    android:id="@+id/btnAboutOpenSource"
                     android:layout_width="match_parent"
                     android:layout_height="42dp"
                     android:layout_marginBottom="5dp"
                     android:background="@drawable/bg_tv_focus"
                     android:gravity="start|center_vertical"
                     android:paddingHorizontal="14dp"
-                    android:text="🔄 连播: 播完自动下一条"
-                    android:textColor="#E2E8F0"
+                    android:text="⭐ 开源名片 · 防倒卖声明"
+                    android:textColor="#FBBF24"
                     android:textSize="14sp" />
 
                 <Button
@@ -627,17 +713,26 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="手机伴侣: http://..."
-            android:textColor="#64748B"
-            android:textSize="13sp" />
+            android:textColor="#94A3B8"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/tvRepoFooter"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="免费开源 · github.com/qaqmin/doutelly"
+            android:textColor="#38BDF8"
+            android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- Right Comments Drawer -->
+    <!-- Right Apple tvOS Obsidian Comments Drawer (with Level-2 Reply Expansion) -->
     <LinearLayout
         android:id="@+id/drawerComments"
-        android:layout_width="420dp"
+        android:layout_width="430dp"
         android:layout_height="match_parent"
         android:layout_gravity="end"
-        android:background="#EC0E1018"
+        android:background="@drawable/bg_glass_drawer"
         android:orientation="vertical"
         android:padding="20dp"
         android:visibility="gone">
@@ -646,11 +741,19 @@
             android:id="@+id/tvCommentsTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
+            android:layout_marginBottom="4dp"
             android:text="💬 精选评论"
             android:textColor="#00F2EA"
             android:textSize="20sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:text="按 OK / 点击带回复的评论可展开楼中楼"
+            android:textColor="#64748B"
+            android:textSize="11sp" />
 
         <TextView
             android:id="@+id/tvCommentsEmpty"
@@ -666,7 +769,7 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:divider="#22FFFFFF"
+            android:divider="#1AFFFFFF"
             android:dividerHeight="1dp"
             android:listSelector="@drawable/bg_tv_focus" />
     </LinearLayout>

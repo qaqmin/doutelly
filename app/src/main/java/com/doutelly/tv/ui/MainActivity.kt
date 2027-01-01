@@ -1,7 +1,11 @@
 package com.doutelly.tv.ui
 
+import android.app.ActivityManager
 import android.app.AlertDialog
+import android.content.Context
 import android.graphics.Color
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,7 +23,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.doutelly.tv.BuildConfig
 import com.doutelly.tv.R
+import com.doutelly.tv.account.AccountProfileStore
 import com.doutelly.tv.databinding.ActivityMainBinding
 import com.doutelly.tv.engine.DouyinWebEngine
 import com.doutelly.tv.lan.LanCompanionServer
@@ -29,16 +35,22 @@ import com.doutelly.tv.model.DouyinLiveRoom
 import com.doutelly.tv.model.DouyinUserInfo
 import com.doutelly.tv.model.DouyinVideo
 import com.doutelly.tv.player.DouyinPlayerController
+import com.doutelly.tv.update.OtaReleaseInfo
+import com.doutelly.tv.update.OtaUpdater
+import com.doutelly.tv.update.OtaVersionHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "DouTellyMain"
+        private const val REPO_URL = "https://github.com/qaqmin/doutelly"
         private val CHANNEL_MAP = linkedMapOf(
             "300203" to "📚 知识",
             "300205" to "🎮 游戏",
@@ -72,6 +84,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var engine: DouyinWebEngine
     private lateinit var player: DouyinPlayerController
     private lateinit var lanServer: LanCompanionServer
+    private lateinit var profileStore: AccountProfileStore
+    private lateinit var touchController: TouchGestureController
 
     private val videos = mutableListOf<DouyinVideo>()
     private val liveRooms = mutableListOf<DouyinLiveRoom>()
@@ -84,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     private var currentChannelTagId = "300203"
     private var currentChannelName = "知识"
     private var autoPlayNext = true
+    private var lowRamMode = false
     private var currentUser = DouyinUserInfo(isLoggedIn = false)
     private var isLoadingMore = false
     private var consecutiveFilterRetries = 0
@@ -102,7 +117,7 @@ class MainActivity : AppCompatActivity() {
         currentTab == ChannelTab.LIVE_HOT || currentTab == ChannelTab.LIVE_FOLLOW
 
     private val hideHudRunnable = Runnable {
-        if (binding.quickActionBar.visibility != View.VISIBLE) {
+        if (binding.quickActionBar.visibility != View.VISIBLE && !player.isTempSpeedBoostActive) {
             binding.tvCenterHud.visibility = View.GONE
         }
     }
@@ -134,6 +149,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showCenterHudToast(text: String, autoHideMs: Long = 1600L) {
+        binding.tvCenterHud.text = text
+        binding.tvCenterHud.visibility = View.VISIBLE
+        uiHandler.removeCallbacks(hideHudRunnable)
+        if (autoHideMs > 0L) {
+            uiHandler.postDelayed(hideHudRunnable, autoHideMs)
+        }
+    }
+
     private val progressUpdater = object : Runnable {
         override fun run() {
             val playing = player.isPlaying()
@@ -160,11 +184,22 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        profileStore = AccountProfileStore(this)
+        val prefs = getSharedPreferences("doutelly_prefs", MODE_PRIVATE)
+        val autoLowRam = detectLowRamDevice()
+        lowRamMode = prefs.getBoolean("low_ram_mode", autoLowRam)
+
+        binding.tvDrawerVersion.text = "TV & 平板旗舰版 · v${BuildConfig.VERSION_NAME}"
+        binding.btnCheckUpdate.text = "🚀 检查更新 (v${BuildConfig.VERSION_NAME})"
+        updateLowRamButtonLabel()
+
         setupPlayer()
         setupEngine()
         setupLanServer()
         setupButtons()
-        val prefs = getSharedPreferences("doutelly_prefs", MODE_PRIVATE)
+        setupTvFocusPhysics()
+        setupTouchGestures()
+
         autoPlayNext = prefs.getBoolean("auto_play_next", true)
         player.setAutoNextEnabled(autoPlayNext)
         binding.btnToggleAutoNext.text = if (autoPlayNext) "🔁 连播: 自动下一条" else "🔂 连播: 单曲循环"
@@ -188,13 +223,119 @@ class MainActivity : AppCompatActivity() {
             binding.btnQuickQuality.text = if (is1080) "📺 画质: 1080P高清" else "📺 画质: 720P极速"
         }
 
+        updateSpeedLabels()
         uiHandler.post(progressUpdater)
+    }
+
+    private fun detectLowRamDevice(): Boolean {
+        return try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            am.isLowRamDevice || mi.totalMem in 1L..(2_300_000_000L)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun updateLowRamButtonLabel() {
+        binding.btnToggleLowRam.text = if (lowRamMode) {
+            "🧠 内存模式: 低内存省电护航 (已开启)"
+        } else {
+            "🧠 内存模式: 标准性能 (切低内存)"
+        }
+    }
+
+    private fun setupTvFocusPhysics() {
+        val listener = View.OnFocusChangeListener { v, hasFocus ->
+            v.animate()
+                .scaleX(if (hasFocus) 1.035f else 1.0f)
+                .scaleY(if (hasFocus) 1.035f else 1.0f)
+                .setDuration(120)
+                .start()
+        }
+        fun bindRecursive(root: View) {
+            if (root is Button) {
+                root.onFocusChangeListener = listener
+            } else if (root is ViewGroup) {
+                for (i in 0 until root.childCount) {
+                    bindRecursive(root.getChildAt(i))
+                }
+            }
+        }
+        bindRecursive(binding.drawerMenu)
+        bindRecursive(binding.quickActionBar)
+    }
+
+    private fun setupTouchGestures() {
+        binding.tvChannelBadge.setOnClickListener {
+            if (binding.drawerMenu.visibility == View.VISIBLE) closeDrawers() else openLeftDrawer()
+        }
+        touchController = TouchGestureController(
+            activity = this,
+            targetView = binding.touchGestureLayer,
+            isBlocked = {
+                binding.drawerMenu.visibility == View.VISIBLE ||
+                    binding.drawerComments.visibility == View.VISIBLE ||
+                    binding.splashOverlay.visibility == View.VISIBLE
+            },
+            onSingleTap = {
+                if (binding.quickActionBar.visibility == View.VISIBLE) {
+                    hideQuickBar()
+                    binding.tvCenterHud.visibility = View.GONE
+                    showChromeTemporarily(2200L)
+                } else {
+                    showChromeTemporarily(0L)
+                    binding.quickActionBar.visibility = View.VISIBLE
+                }
+            },
+            onDoubleTap = {
+                togglePlayPauseWithHud()
+            },
+            onSwipeNext = {
+                playNext()
+            },
+            onSwipePrevious = {
+                playPrevious()
+            },
+            onLongPressBoostChanged = { active ->
+                if (!isLiveTab()) {
+                    player.setTempSpeedBoost(active)
+                    if (active) {
+                        showCenterHudToast("⏩ 2.0x 倍速播放中", autoHideMs = 0L)
+                    } else {
+                        binding.tvCenterHud.visibility = View.GONE
+                    }
+                }
+            },
+            onSeekPreview = { deltaMs, commit ->
+                if (isLiveTab()) return@TouchGestureController
+                val dur = player.durationMs()
+                if (dur <= 0L) return@TouchGestureController
+                val previewTarget = (player.currentPositionMs() + deltaMs).coerceIn(0L, dur)
+                val sign = if (deltaMs >= 0) "+" else ""
+                val sec = deltaMs / 1000L
+                if (commit) {
+                    seekInteractive(deltaMs)
+                } else {
+                    showCenterHudToast(
+                        "⏱ ${sign}${sec}s   ${DouyinJsonParser.formatTime(previewTarget)} / ${DouyinJsonParser.formatTime(dur)}",
+                        autoHideMs = 1200L
+                    )
+                }
+            },
+            onHudMessage = { msg ->
+                showCenterHudToast(msg, autoHideMs = 1100L)
+            }
+        )
+        touchController.attach()
     }
 
     private fun setupPlayer() {
         player = DouyinPlayerController(
             context = this,
             playerView = binding.playerView,
+            lowRamMode = lowRamMode,
             onVideoEnded = {
                 runOnUiThread { if (!isLiveTab()) playNext() }
             },
@@ -207,6 +348,11 @@ class MainActivity : AppCompatActivity() {
                         dismissSplash()
                     }
                 }
+            },
+            onDecoderNotice = { notice ->
+                runOnUiThread {
+                    showCenterHudToast("🛡️ $notice", autoHideMs = 2600L)
+                }
             }
         )
         player.init(preferSoftware = false)
@@ -216,8 +362,8 @@ class MainActivity : AppCompatActivity() {
         engine = DouyinWebEngine(
             context = this,
             mainWebView = binding.hiddenMainWebView,
-            ssoWebView = binding.hiddenSsoWebView,
-            liveWebView = binding.hiddenLiveWebView,
+            auxiliaryHost = binding.auxiliaryWebViewHost,
+            lowRamMode = lowRamMode,
             onPassiveFeedCaptured = { captured ->
                 Log.i(TAG, "Passive feed arrived: ${captured.size}")
                 if (currentTab == ChannelTab.RECOMMEND) {
@@ -225,7 +371,6 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onPassiveLiveCaptured = { captured ->
-                // Do not let unranked single-partition passive response hijack TopLive viewer-count ranking
                 Log.d(TAG, "Passive live rooms observed: ${captured.size}")
             },
             onLiveDanmakuReceived = { text ->
@@ -269,7 +414,7 @@ class MainActivity : AppCompatActivity() {
                                 repeat(12) {
                                     delay(1500)
                                     if (engine.hasSessionCookie()) {
-                                        refreshUserProfile()
+                                        refreshUserProfile(saveProfile = true)
                                         Toast.makeText(this@MainActivity, "抖音短信登录成功！", Toast.LENGTH_LONG).show()
                                         activeLoginDialog?.dismiss()
                                         loadCurrentTab(reset = true)
@@ -302,6 +447,37 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             },
+            onCookieReceived = { cookie, label, cb ->
+                runOnUiThread {
+                    engine.injectCookies(cookie)
+                    lifecycleScope.launch {
+                        delay(2000)
+                        val info = engine.fetchSelfProfile()
+                        currentUser = info
+                        val saved = profileStore.upsertAndActivate(
+                            uid = info.uid,
+                            secUid = info.secUid,
+                            nickname = info.nickname,
+                            cookie = cookie,
+                            customLabel = label
+                        )
+                        updateAccountLabels()
+                        loadCurrentTab(reset = true)
+                        Toast.makeText(this@MainActivity, "🍪 已保存并切换成员：${saved.label}", Toast.LENGTH_LONG).show()
+                    }
+                    cb(true, "已推送 Cookie 到电视，正在重载账号...")
+                }
+            },
+            onProfileSwitchRequested = { profileId, cb ->
+                runOnUiThread {
+                    val switched = switchToFamilyProfile(profileId)
+                    if (switched != null) {
+                        cb(true, "已切换为：$switched")
+                    } else {
+                        cb(false, "未找到该成员配置")
+                    }
+                }
+            },
             onSearchReceived = { keyword ->
                 runOnUiThread {
                     Toast.makeText(this, "手机推送搜索：$keyword", Toast.LENGTH_SHORT).show()
@@ -314,10 +490,24 @@ class MainActivity : AppCompatActivity() {
                     when {
                         action == "next" -> playNext()
                         action == "prev" -> playPrevious()
-                        action == "play_pause" -> player.togglePlayPause()
+                        action == "play_pause" -> togglePlayPauseWithHud()
+                        action == "seek_back" -> seekInteractive(-10_000)
+                        action == "seek_fwd" -> seekInteractive(10_000)
+                        action == "vol_up" -> adjustVolume(AudioManager.ADJUST_RAISE)
+                        action == "vol_down" -> adjustVolume(AudioManager.ADJUST_LOWER)
+                        action == "mute" -> adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE)
+                        action == "speed" -> cycleSpeedOrLiveLine()
+                        action == "quality" -> toggleQuality()
+                        action == "live_line" -> switchLiveLineWithHud()
+                        action == "danmaku" -> toggleDanmaku()
+                        action == "comments" -> if (!isLiveTab()) openCommentsDrawer()
+                        action == "menu" -> if (binding.drawerMenu.visibility == View.VISIBLE) closeDrawers() else openLeftDrawer()
+                        action == "back" -> closeDrawers()
+                        action == "filter" -> cycleContentFilter()
+                        action == "auto_next" -> toggleAutoNext()
                         action == "recommend" -> switchTab(ChannelTab.RECOMMEND)
                         action == "live_hot" -> switchTab(ChannelTab.LIVE_HOT)
-                        action == "danmaku" -> toggleDanmaku()
+                        action == "live_follow" -> switchTab(ChannelTab.LIVE_FOLLOW)
                         action.startsWith("channel_") -> {
                             val tid = action.removePrefix("channel_")
                             val name = CHANNEL_MAP[tid] ?: "精选"
@@ -327,17 +517,65 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             getLoginStatusJson = {
-                val logged = engine.hasSessionCookie()
-                val nick = currentUser.nickname.replace("\"", "")
-                """{"loggedIn":$logged,"nickname":"$nick"}"""
+                buildCompanionStatusJson()
             }
         )
         lanServer.start()
         binding.tvLanHint.text = "手机伴侣: ${lanServer.getUrl()}"
     }
 
+    private fun buildCompanionStatusJson(): String {
+        val logged = engine.hasSessionCookie()
+        val activeId = profileStore.getActiveProfileId()
+        val profilesArr = JSONArray()
+        profilesArr.put(
+            JSONObject()
+                .put("id", AccountProfileStore.GUEST_ID)
+                .put("label", "👤 访客模式")
+                .put("active", !logged || activeId == AccountProfileStore.GUEST_ID)
+        )
+        profileStore.listProfiles().forEach { p ->
+            profilesArr.put(
+                JSONObject()
+                    .put("id", p.id)
+                    .put("label", "⭐ ${p.label}")
+                    .put("active", logged && activeId == p.id)
+            )
+        }
+        val title = if (isLiveTab()) {
+            liveRooms.getOrNull(currentIndex)?.title ?: "抖音直播"
+        } else {
+            videos.getOrNull(currentIndex)?.desc ?: "抖视大屏播放中"
+        }
+        val author = if (isLiveTab()) {
+            liveRooms.getOrNull(currentIndex)?.let { "🔴 @${it.anchorName}" } ?: "@抖音直播"
+        } else {
+            videos.getOrNull(currentIndex)?.let { "@${it.authorName}" } ?: "@抖视 TV"
+        }
+        return JSONObject()
+            .put("loggedIn", logged)
+            .put("nickname", currentUser.nickname)
+            .put("title", title)
+            .put("author", author)
+            .put("tab", currentTab.label)
+            .put("playing", player.isPlaying())
+            .put("speed", String.format("%.2g", player.playbackSpeed))
+            .put("quality", if (isLiveTab()) player.currentLiveLineLabel() else (if (player.prefer1080p) "1080P" else "720P"))
+            .put("profiles", profilesArr)
+            .toString()
+    }
+
+    private fun adjustVolume(direction: Int) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val pct = (cur * 100) / max
+        showCenterHudToast(if (cur == 0) "🔇 已静音" else "🔊 音量 $pct%", autoHideMs = 1200L)
+    }
+
     private fun setupButtons() {
-        // Quick Action Bar (visible on pause)
+        // Quick Action Bar
         binding.btnQuickMenu.setOnClickListener {
             hideQuickBar()
             openLeftDrawer()
@@ -363,11 +601,18 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "正在进入 @${v.authorName} 的作品", Toast.LENGTH_SHORT).show()
             }
         }
+        binding.btnQuickSpeed.setOnClickListener {
+            cycleSpeedOrLiveLine()
+        }
         binding.btnQuickDanmaku.setOnClickListener {
             toggleDanmaku()
         }
         binding.btnQuickQuality.setOnClickListener {
             toggleQuality()
+        }
+        binding.btnQuickProfiles.setOnClickListener {
+            hideQuickBar()
+            showFamilyProfileDialog()
         }
         binding.btnQuickResume.setOnClickListener {
             hideQuickBar()
@@ -378,16 +623,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Left Channel Drawer
-        binding.btnTabRecommend.setOnClickListener {
-            switchTab(ChannelTab.RECOMMEND)
-        }
+        binding.btnTabRecommend.setOnClickListener { switchTab(ChannelTab.RECOMMEND) }
         binding.btnTabChannel.setOnClickListener {
             closeDrawers()
             showChannelPickerDialog()
         }
-        binding.btnTabLiveHot.setOnClickListener {
-            switchTab(ChannelTab.LIVE_HOT)
-        }
+        binding.btnTabLiveHot.setOnClickListener { switchTab(ChannelTab.LIVE_HOT) }
         binding.btnTabLiveFollow.setOnClickListener {
             closeDrawers()
             if (!engine.hasSessionCookie()) {
@@ -437,23 +678,18 @@ class MainActivity : AppCompatActivity() {
             closeDrawers()
             showSearchDialog()
         }
+        binding.btnFamilyProfiles.setOnClickListener {
+            closeDrawers()
+            showFamilyProfileDialog()
+        }
         binding.btnAccountLogin.setOnClickListener {
             closeDrawers()
             showLoginDialog()
         }
-        binding.btnToggleFilter.setOnClickListener {
-            cycleContentFilter()
-        }
-        binding.btnToggleAutoNext.setOnClickListener {
-            autoPlayNext = !autoPlayNext
-            player.setAutoNextEnabled(autoPlayNext)
-            getSharedPreferences("doutelly_prefs", MODE_PRIVATE).edit().putBoolean("auto_play_next", autoPlayNext).apply()
-            binding.btnToggleAutoNext.text = if (autoPlayNext) "🔁 连播: 自动下一条" else "🔂 连播: 单曲循环"
-            Toast.makeText(this, if (autoPlayNext) "已开启自动连播下一条" else "已切换为单条循环播放", Toast.LENGTH_SHORT).show()
-        }
-        binding.btnToggleDanmaku.setOnClickListener {
-            toggleDanmaku()
-        }
+        binding.btnToggleFilter.setOnClickListener { cycleContentFilter() }
+        binding.btnToggleSpeed.setOnClickListener { cycleSpeedOrLiveLine() }
+        binding.btnToggleAutoNext.setOnClickListener { toggleAutoNext() }
+        binding.btnToggleDanmaku.setOnClickListener { toggleDanmaku() }
         binding.btnToggleDanmakuArea.setOnClickListener {
             val half = !binding.danmakuView.halfScreenOnly
             binding.danmakuView.halfScreenOnly = half
@@ -461,26 +697,78 @@ class MainActivity : AppCompatActivity() {
             binding.btnToggleDanmakuArea.text = if (half) "📐 弹幕区: 上半屏 (防遮字幕)" else "📐 弹幕区: 全屏滚动"
             Toast.makeText(this, if (half) "弹幕区：上半屏（防遮挡字幕）" else "弹幕区：全屏滚动", Toast.LENGTH_SHORT).show()
         }
-        binding.btnToggleQuality.setOnClickListener {
-            toggleQuality()
-        }
+        binding.btnToggleQuality.setOnClickListener { toggleQuality() }
         binding.btnToggleDecoder.setOnClickListener {
             val isSw = player.toggleDecoderMode()
-            binding.btnToggleDecoder.text = if (isSw) "⚡ 解码: 软件解码 (切硬解)" else "⚡ 解码: 硬件解码 (切软解)"
-            Toast.makeText(this, if (isSw) "已切换为软件解码" else "已切换为硬件解码", Toast.LENGTH_SHORT).show()
+            binding.btnToggleDecoder.text = if (isSw) "⚡ 解码: 手动软解 (切回硬解)" else "⚡ 解码: 硬件解码 (看门狗护航)"
+            Toast.makeText(this, if (isSw) "已切换为全程软件解码" else "已切回硬件解码（自动防异常护航）", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnToggleLowRam.setOnClickListener {
+            lowRamMode = !lowRamMode
+            getSharedPreferences("doutelly_prefs", MODE_PRIVATE).edit().putBoolean("low_ram_mode", lowRamMode).apply()
+            updateLowRamButtonLabel()
+            if (lowRamMode) engine.trimMemory()
+            Toast.makeText(
+                this,
+                if (lowRamMode) "已开启低内存盒子模式（下次启动缓存降至24MB，立即释放闲置内存）" else "已切回标准性能模式",
+                Toast.LENGTH_LONG
+            ).show()
         }
         binding.btnCheckUpdate.setOnClickListener {
             closeDrawers()
-            checkGithubUpdate()
+            checkGithubUpdateWithOta()
         }
-        binding.btnToggleAutoNext.setOnClickListener {
-            val next = !player.autoNext
-            player.setAutoNextEnabled(next)
-            binding.btnToggleAutoNext.text = if (next) "🔄 连播: 播完自动下一条" else "🔁 连播: 单曲循环"
+        binding.btnAboutOpenSource.setOnClickListener {
+            closeDrawers()
+            showAboutOpenSourceDialog()
         }
         binding.btnRefreshFeed.setOnClickListener {
             closeDrawers()
             loadCurrentTab(reset = true)
+        }
+    }
+
+    private fun toggleAutoNext() {
+        autoPlayNext = !autoPlayNext
+        player.setAutoNextEnabled(autoPlayNext)
+        getSharedPreferences("doutelly_prefs", MODE_PRIVATE).edit().putBoolean("auto_play_next", autoPlayNext).apply()
+        binding.btnToggleAutoNext.text = if (autoPlayNext) "🔁 连播: 自动下一条" else "🔂 连播: 单曲循环"
+        Toast.makeText(this, if (autoPlayNext) "已开启自动连播下一条" else "已切换为单条循环播放", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun cycleSpeedOrLiveLine() {
+        if (isLiveTab()) {
+            switchLiveLineWithHud()
+            return
+        }
+        val next = player.cyclePlaybackSpeed()
+        updateSpeedLabels()
+        showCenterHudToast("⚡ 倍速 ${formatSpeed(next)}", autoHideMs = 1300L)
+    }
+
+    private fun switchLiveLineWithHud() {
+        val label = player.switchLiveStreamLine()
+        if (label != null) {
+            updateSpeedLabels()
+            updateLiveHud()
+            showCenterHudToast("📡 已切换直播线路：$label", autoHideMs = 1800L)
+        } else {
+            Toast.makeText(this, "当前直播间暂无更多备用线路", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun formatSpeed(speed: Float): String =
+        if (speed == 1.0f) "1.0x" else if (speed == 2.0f) "2.0x" else "${speed}x"
+
+    private fun updateSpeedLabels() {
+        if (isLiveTab()) {
+            val line = player.currentLiveLineLabel()
+            binding.btnQuickSpeed.text = "📡 切线: $line"
+            binding.btnToggleSpeed.text = "📡 直播线路: $line (点击切线)"
+        } else {
+            val s = formatSpeed(player.playbackSpeed)
+            binding.btnQuickSpeed.text = "⚡ $s"
+            binding.btnToggleSpeed.text = "⚡ 倍速: $s"
         }
     }
 
@@ -491,6 +779,7 @@ class MainActivity : AppCompatActivity() {
         if (wasLive && !isLiveTab()) {
             engine.stopLiveSession()
         }
+        updateSpeedLabels()
         loadCurrentTab(reset = true)
     }
 
@@ -513,6 +802,9 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("doutelly_prefs", MODE_PRIVATE).edit().putBoolean("danmaku_enabled", enabled).apply()
         binding.btnToggleDanmaku.text = if (enabled) "🗯️ 弹幕: 开启" else "🗯️ 弹幕: 关闭"
         binding.btnQuickDanmaku.text = if (enabled) "🗯️ 弹幕: 开" else "🗯️ 弹幕: 关"
+        if (enabled && isLiveTab()) {
+            liveRooms.getOrNull(currentIndex)?.let { engine.attachLiveRoomDanmaku(it.webRid) }
+        }
         Toast.makeText(this, if (enabled) "已开启弹幕" else "已关闭弹幕", Toast.LENGTH_SHORT).show()
     }
 
@@ -534,21 +826,131 @@ class MainActivity : AppCompatActivity() {
         ContentFilter.VERTICAL -> !v.isHorizontal
     }
 
-    private fun refreshUserProfile() {
+    private fun updateAccountLabels() {
+        val activeProfile = profileStore.getActiveProfile()
+        val displayName = activeProfile?.label?.ifBlank { currentUser.nickname } ?: currentUser.nickname
+        binding.btnAccountLogin.text = if (currentUser.isLoggedIn) {
+            "👤 账号: ${displayName.ifBlank { "已登录" }}"
+        } else {
+            "📱 扫码 / 手机登录"
+        }
+        val count = profileStore.listProfiles().size
+        binding.btnFamilyProfiles.text = if (count > 0) {
+            "👥 谁在观看？(${if (currentUser.isLoggedIn) displayName.ifBlank { "已登录" } else "访客"} · 共${count}号)"
+        } else {
+            "👥 谁在观看？(家庭多账号)"
+        }
+    }
+
+    private fun refreshUserProfile(saveProfile: Boolean = false) {
         lifecycleScope.launch {
             val info = engine.fetchSelfProfile()
             currentUser = info
-            binding.btnAccountLogin.text = if (info.isLoggedIn) {
-                "👤 账号: ${info.nickname.ifBlank { "已登录" }}"
-            } else {
-                "📱 扫码 / 手机登录"
+            if (info.isLoggedIn) {
+                val cookie = engine.getCurrentCookies()
+                if (cookie.isNotBlank() && (saveProfile || profileStore.listProfiles().none { it.uid == info.uid && info.uid.isNotBlank() })) {
+                    profileStore.upsertAndActivate(
+                        uid = info.uid,
+                        secUid = info.secUid,
+                        nickname = info.nickname,
+                        cookie = cookie
+                    )
+                }
+            }
+            updateAccountLabels()
+        }
+    }
+
+    private fun switchToFamilyProfile(profileId: String): String? {
+        if (profileId == AccountProfileStore.GUEST_ID) {
+            profileStore.setActiveProfileId(AccountProfileStore.GUEST_ID)
+            engine.clearCookiesAndLogout {
+                currentUser = DouyinUserInfo(isLoggedIn = false)
+                updateAccountLabels()
+                loadCurrentTab(reset = true)
+            }
+            Toast.makeText(this, "已切换至：访客模式（通用推荐流）", Toast.LENGTH_SHORT).show()
+            return "访客模式"
+        }
+        val profile = profileStore.listProfiles().firstOrNull { it.id == profileId } ?: return null
+        profileStore.setActiveProfileId(profile.id)
+        engine.injectCookies(profile.cookie)
+        currentUser = DouyinUserInfo(
+            isLoggedIn = true,
+            nickname = profile.nickname,
+            uid = profile.uid,
+            secUid = profile.secUid
+        )
+        updateAccountLabels()
+        lifecycleScope.launch {
+            delay(1600)
+            loadCurrentTab(reset = true)
+        }
+        Toast.makeText(this, "👥 已切换观看成员：${profile.label}", Toast.LENGTH_LONG).show()
+        return profile.label
+    }
+
+    private fun showFamilyProfileDialog() {
+        val profiles = profileStore.listProfiles()
+        val activeId = profileStore.getActiveProfileId()
+        val logged = engine.hasSessionCookie()
+
+        val items = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        val guestMark = if (!logged || activeId == AccountProfileStore.GUEST_ID) "  ✓ 当前" else ""
+        items.add("👤 访客模式（通用推荐流）$guestMark")
+        actions.add { switchToFamilyProfile(AccountProfileStore.GUEST_ID) }
+
+        profiles.forEach { p ->
+            val mark = if (logged && activeId == p.id) "  ✓ 当前" else ""
+            val nickNote = if (p.nickname.isNotBlank() && p.nickname != p.label) " (${p.nickname})" else ""
+            items.add("⭐ ${p.label}$nickNote$mark")
+            actions.add { switchToFamilyProfile(p.id) }
+        }
+
+        items.add("➕ 添加新家庭成员账号（保留现有账号）")
+        actions.add {
+            profileStore.setActiveProfileId(AccountProfileStore.GUEST_ID)
+            engine.clearCookiesAndLogout {
+                currentUser = DouyinUserInfo(isLoggedIn = false)
+                updateAccountLabels()
+                showLoginDialog()
             }
         }
+
+        if (profiles.isNotEmpty()) {
+            items.add("🗑️ 管理 / 移除已保存成员")
+            actions.add { showManageProfilesDialog() }
+        }
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("👥 谁在观看？（一键切换专属推荐算法）")
+            .setItems(items.toTypedArray()) { _, which ->
+                actions.getOrNull(which)?.invoke()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showManageProfilesDialog() {
+        val profiles = profileStore.listProfiles()
+        if (profiles.isEmpty()) return
+        val labels = profiles.map { "🗑️ 移除：${it.label} (${it.nickname.ifBlank { it.uid }})" }.toTypedArray()
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("选择要移除的家庭成员")
+            .setItems(labels) { _, which ->
+                val target = profiles[which]
+                profileStore.removeProfile(target.id)
+                updateAccountLabels()
+                Toast.makeText(this, "已移除成员：${target.label}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun loadCurrentTab(reset: Boolean) {
         if (reset) {
-            // Cancel any in-flight background prefetch so filter/tab switches always reset cleanly!
             loadJob?.cancel()
             isLoadingMore = false
             consecutiveFilterRetries = 0
@@ -676,6 +1078,7 @@ class MainActivity : AppCompatActivity() {
         currentDanmakuCount = 0
         val v = videos[index]
         updateVideoHud()
+        updateSpeedLabels()
         showChromeTemporarily(4000L)
         updateVerticalBackdrop(v, index)
         loadVideoDanmaku(v, index)
@@ -703,9 +1106,14 @@ class MainActivity : AppCompatActivity() {
 
         val room = liveRooms[index]
         Log.i(TAG, "Entering LiveRoom[$index]: @${room.anchorName} (${room.webRid}) title=${room.title} hls=${room.hlsUrls.size} flv=${room.flvUrls.size}")
+        player.playLiveRoom(room)
+        updateSpeedLabels()
         updateLiveHud()
         showChromeTemporarily(4000L)
-        player.playLiveRoom(room)
+
+        if (binding.danmakuView.danmakuEnabled && !lowRamMode && room.webRid.isNotBlank()) {
+            engine.attachLiveRoomDanmaku(room.webRid)
+        }
 
         if (currentTab == ChannelTab.LIVE_HOT && liveRooms.size - currentIndex <= 3 && !isLoadingMore) {
             loadCurrentTab(reset = false)
@@ -723,7 +1131,6 @@ class MainActivity : AppCompatActivity() {
                     binding.ivVerticalBackdrop.alpha = 0f
                     binding.ivVerticalBackdrop.visibility = View.VISIBLE
                     binding.ivVerticalBackdrop.animate().alpha(1f).setDuration(220).start()
-                    Log.i(TAG, "Vertical blurred backdrop applied for ${v.awemeId} (${v.width}x${v.height})")
                 }
             }
         } else {
@@ -799,21 +1206,37 @@ class MainActivity : AppCompatActivity() {
         if (dur > 0) {
             binding.danmakuView.onSeek(target)
             showChromeTemporarily(4000L)
-            val icon = if (deltaMs > 0) "⏩ +10s" else "⏪ -10s"
-            binding.tvCenterHud.text = "$icon   ${DouyinJsonParser.formatTime(target)} / ${DouyinJsonParser.formatTime(dur)}"
-            binding.tvCenterHud.visibility = View.VISIBLE
+            val sec = kotlin.math.abs(deltaMs / 1000L)
+            val icon = if (deltaMs > 0) "⏩ +${sec}s" else "⏪ -${sec}s"
+            showCenterHudToast("$icon   ${DouyinJsonParser.formatTime(target)} / ${DouyinJsonParser.formatTime(dur)}", 1500L)
             binding.progressPlayback.progress = ((target * 1000L) / dur).toInt().coerceIn(0, 1000)
             binding.tvTimeProgress.text = "${DouyinJsonParser.formatTime(target)} / ${DouyinJsonParser.formatTime(dur)}"
-            uiHandler.removeCallbacks(hideHudRunnable)
-            uiHandler.postDelayed(hideHudRunnable, 1500)
+        }
+    }
+
+    private fun togglePlayPauseWithHud() {
+        val playing = player.togglePlayPause()
+        if (!playing) {
+            showChromeTemporarily(0L)
+            binding.tvCenterHud.text = "⏸ 已暂停"
+            binding.tvCenterHud.visibility = View.VISIBLE
+            binding.quickActionBar.visibility = View.VISIBLE
+            binding.btnQuickResume.requestFocus()
+        } else {
+            binding.tvCenterHud.visibility = View.GONE
+            hideQuickBar()
+            showChromeTemporarily(2000L)
         }
     }
 
     private fun updateVideoHud() {
         val v = videos.getOrNull(currentIndex) ?: return
-        val tabTitle = if (currentTab == ChannelTab.SEARCH && currentSearchKeyword.isNotBlank()) {
-            "🔍 $currentSearchKeyword"
-        } else currentTab.label
+        val tabTitle = when {
+            currentTab == ChannelTab.SEARCH && currentSearchKeyword.isNotBlank() -> "🔍 $currentSearchKeyword"
+            currentTab == ChannelTab.CHANNEL -> currentChannelName
+            currentTab == ChannelTab.AUTHOR && currentAuthorName.isNotBlank() -> "👤 @$currentAuthorName"
+            else -> currentTab.label
+        }
         val filterTag = if (currentFilter == ContentFilter.ALL) "" else " · ${currentFilter.label}"
         val dmTag = if (currentDanmakuCount > 0) " · 弹幕$currentDanmakuCount" else ""
         binding.tvChannelBadge.text = "$tabTitle$filterTag · ${currentIndex + 1}/${videos.size}$dmTag"
@@ -829,7 +1252,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvAuthor.text = "🔴 @${room.anchorName}"
         binding.tvDesc.text = room.title
         binding.tvStats.text = "👁 ${room.userCountStr} 在看   ·   房间号 ${room.webRid}"
-        binding.tvTimeProgress.text = "🔴 LIVE 原画蓝光"
+        binding.tvTimeProgress.text = "🔴 LIVE ${player.currentLiveLineLabel()}"
     }
 
     private fun dismissSplash() {
@@ -845,6 +1268,8 @@ class MainActivity : AppCompatActivity() {
         hideQuickBar()
         binding.drawerComments.visibility = View.GONE
         binding.drawerMenu.visibility = View.VISIBLE
+        binding.drawerMenu.alpha = 0f
+        binding.drawerMenu.animate().alpha(1f).setDuration(160).start()
         binding.btnTabRecommend.requestFocus()
     }
 
@@ -853,38 +1278,85 @@ class MainActivity : AppCompatActivity() {
         hideQuickBar()
         binding.drawerMenu.visibility = View.GONE
         binding.drawerComments.visibility = View.VISIBLE
+        binding.drawerComments.alpha = 0f
+        binding.drawerComments.animate().alpha(1f).setDuration(160).start()
         binding.tvCommentsTitle.text = "💬 精选评论 (${DouyinJsonParser.formatCount(v.commentCount)})"
         binding.tvCommentsEmpty.visibility = View.VISIBLE
         binding.tvCommentsEmpty.text = "正在加载评论..."
         binding.listComments.adapter = null
 
         lifecycleScope.launch {
-            val comments = engine.fetchComments(v.awemeId)
-            if (comments.isEmpty()) {
+            val fetched = engine.fetchComments(v.awemeId)
+            if (fetched.isEmpty()) {
                 binding.tvCommentsEmpty.visibility = View.VISIBLE
                 binding.tvCommentsEmpty.text = "暂无评论或需要登录查看"
-            } else {
-                binding.tvCommentsEmpty.visibility = View.GONE
-                val adapter = object : ArrayAdapter<DouyinComment>(this@MainActivity, android.R.layout.simple_list_item_2, android.R.id.text1, comments) {
-                    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                        val view = super.getView(position, convertView, parent)
-                        val c = comments[position]
-                        val t1 = view.findViewById<TextView>(android.R.id.text1)
-                        val t2 = view.findViewById<TextView>(android.R.id.text2)
-                        val ip = if (c.ipLabel.isNotBlank()) " · ${c.ipLabel}" else ""
-                        t1.text = "${c.userName}$ip   ❤ ${DouyinJsonParser.formatCount(c.diggCount)}"
-                        t1.setTextColor(Color.parseColor("#00F2EA"))
-                        t1.textSize = 14f
-                        t2.text = c.text
-                        t2.setTextColor(Color.WHITE)
-                        t2.textSize = 16f
-                        view.setPadding(16, 12, 16, 12)
-                        return view
+                return@launch
+            }
+            binding.tvCommentsEmpty.visibility = View.GONE
+            val displayList = fetched.toMutableList()
+            val expandedCids = hashSetOf<String>()
+
+            val adapter = object : ArrayAdapter<DouyinComment>(this@MainActivity, R.layout.item_comment, displayList) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_comment, parent, false)
+                    val c = displayList[position]
+                    val tvAuthor = view.findViewById<TextView>(R.id.tvCommentAuthor)
+                    val tvBadge = view.findViewById<TextView>(R.id.tvCommentBadge)
+                    val tvDigg = view.findViewById<TextView>(R.id.tvCommentDigg)
+                    val tvText = view.findViewById<TextView>(R.id.tvCommentText)
+                    val tvReplyHint = view.findViewById<TextView>(R.id.tvCommentReplyHint)
+
+                    val indentPx = if (c.isReply) 38 else 14
+                    view.setPadding(indentPx, if (c.isReply) 7 else 11, 14, if (c.isReply) 7 else 11)
+                    val ip = if (c.ipLabel.isNotBlank()) " · ${c.ipLabel}" else ""
+                    tvAuthor.text = (if (c.isReply) "↳ " else "") + "${c.userName}$ip"
+                    tvAuthor.setTextColor(Color.parseColor(if (c.isReply) "#94A3B8" else "#00F2EA"))
+                    tvDigg.text = "❤ ${DouyinJsonParser.formatCount(c.diggCount)}"
+                    tvText.text = c.text
+                    tvText.textSize = if (c.isReply) 14f else 15f
+
+                    if (c.labelText.isNotBlank()) {
+                        tvBadge.visibility = View.VISIBLE
+                        tvBadge.text = c.labelText
+                    } else {
+                        tvBadge.visibility = View.GONE
+                    }
+
+                    if (!c.isReply && c.replyCount > 0L) {
+                        tvReplyHint.visibility = View.VISIBLE
+                        tvReplyHint.text = if (c.cid in expandedCids) {
+                            "已展开 ${c.replyCount} 条回复"
+                        } else {
+                            "展开 ${c.replyCount} 条回复 ▾"
+                        }
+                    } else {
+                        tvReplyHint.visibility = View.GONE
+                    }
+                    return view
+                }
+            }
+            binding.listComments.adapter = adapter
+            binding.listComments.setOnItemClickListener { _, _, pos, _ ->
+                val item = displayList.getOrNull(pos) ?: return@setOnItemClickListener
+                if (item.isReply || item.replyCount <= 0L || item.cid.isBlank() || item.cid in expandedCids) {
+                    return@setOnItemClickListener
+                }
+                expandedCids.add(item.cid)
+                Toast.makeText(this@MainActivity, "正在展开回复...", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    val replies = engine.fetchCommentReplies(v.awemeId, item.cid)
+                    if (replies.isNotEmpty()) {
+                        val insertPos = displayList.indexOfFirst { it.cid == item.cid }
+                        if (insertPos >= 0) {
+                            displayList.addAll(insertPos + 1, replies)
+                            adapter.notifyDataSetChanged()
+                        }
+                    } else {
+                        Toast.makeText(this@MainActivity, "暂无更多可展开回复", Toast.LENGTH_SHORT).show()
                     }
                 }
-                binding.listComments.adapter = adapter
-                binding.listComments.requestFocus()
             }
+            binding.listComments.requestFocus()
         }
     }
 
@@ -953,6 +1425,33 @@ class MainActivity : AppCompatActivity() {
         loadCurrentTab(reset = true)
     }
 
+    private fun showAboutOpenSourceDialog() {
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_about, null)
+        val tvVersion = view.findViewById<TextView>(R.id.tvAboutVersion)
+        val tvSystemInfo = view.findViewById<TextView>(R.id.tvAboutSystemInfo)
+        val ivRepoQr = view.findViewById<ImageView>(R.id.ivRepoQr)
+        val btnCheckOta = view.findViewById<Button>(R.id.btnAboutCheckOta)
+        val btnClose = view.findViewById<Button>(R.id.btnAboutClose)
+
+        tvVersion.text = "v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE}) · 原生大屏 & 平板抖音"
+        val ramLabel = if (lowRamMode) "低内存护航模式" else "标准性能模式"
+        tvSystemInfo.text = "设备：${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})\n" +
+            "运行状态：$ramLabel · 手机伴侣 ${lanServer.getUrl()}"
+        ivRepoQr.setImageBitmap(QrBitmapHelper.generateQr(REPO_URL, 360))
+
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+            .setView(view)
+            .create()
+
+        btnCheckOta.setOnClickListener {
+            dialog.dismiss()
+            checkGithubUpdateWithOta()
+        }
+        btnClose.setOnClickListener { dialog.dismiss() }
+        dialog.show()
+        btnCheckOta.requestFocus()
+    }
+
     private fun showLoginDialog() {
         qrPollJob?.cancel()
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_login, null)
@@ -970,10 +1469,12 @@ class MainActivity : AppCompatActivity() {
 
         btnLogout.visibility = if (engine.hasSessionCookie()) View.VISIBLE else View.GONE
         btnLogout.setOnClickListener {
-            engine.clearCookiesAndLogout()
-            currentUser = DouyinUserInfo(isLoggedIn = false)
-            binding.btnAccountLogin.text = "📱 扫码 / 手机登录"
-            Toast.makeText(this, "已退出登录", Toast.LENGTH_SHORT).show()
+            profileStore.setActiveProfileId(AccountProfileStore.GUEST_ID)
+            engine.clearCookiesAndLogout {
+                currentUser = DouyinUserInfo(isLoggedIn = false)
+                updateAccountLabels()
+            }
+            Toast.makeText(this, "已退出当前账号（已保存成员仍可在「谁在观看？」切换）", Toast.LENGTH_LONG).show()
             activeLoginDialog?.dismiss()
         }
 
@@ -1011,8 +1512,8 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 tvQrStatus.text = "登录成功！正在同步账号..."
                 delay(1800)
-                refreshUserProfile()
-                Toast.makeText(this@MainActivity, "抖音登录成功！", Toast.LENGTH_LONG).show()
+                refreshUserProfile(saveProfile = true)
+                Toast.makeText(this@MainActivity, "抖音登录成功！已加入「谁在观看？」成员列表", Toast.LENGTH_LONG).show()
                 activeLoginDialog?.dismiss()
                 loadCurrentTab(reset = true)
             }
@@ -1046,7 +1547,7 @@ class MainActivity : AppCompatActivity() {
                 val session = engine.startQrLogin(forceRefresh = forceRefresh)
                 if (!session.ok) {
                     progressQr.visibility = View.GONE
-                    tvQrStatus.text = "${session.errorMsg}"
+                    tvQrStatus.text = session.errorMsg
                     return@launch
                 }
                 renderQrSession(session, isAutoRenew = false)
@@ -1137,18 +1638,7 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        val playing = player.togglePlayPause()
-                        if (!playing) {
-                            showChromeTemporarily(0L)
-                            binding.tvCenterHud.text = "⏸ 已暂停"
-                            binding.tvCenterHud.visibility = View.VISIBLE
-                            binding.quickActionBar.visibility = View.VISIBLE
-                            binding.btnQuickResume.requestFocus()
-                        } else {
-                            binding.tvCenterHud.visibility = View.GONE
-                            hideQuickBar()
-                            showChromeTemporarily(2000L)
-                        }
+                        togglePlayPauseWithHud()
                         return true
                     }
                 }
@@ -1163,46 +1653,73 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun checkGithubUpdate() {
-        Toast.makeText(this, "正在检查 GitHub 最新版本...", Toast.LENGTH_SHORT).show()
-        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val client = okhttp3.OkHttpClient.Builder()
-                    .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-                    .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-                    .build()
-                val req = okhttp3.Request.Builder()
-                    .url("https://api.github.com/repos/qaqmin/doutelly/releases/latest")
-                    .header("User-Agent", "DouTelly-TV")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful || body.isBlank()) {
-                        runOnUiThread { Toast.makeText(this@MainActivity, "检查更新失败 (HTTP ${resp.code})", Toast.LENGTH_SHORT).show() }
-                        return@launch
-                    }
-                    val obj = com.google.gson.JsonParser.parseString(body).asJsonObject
-                    val latestTag = obj.get("tag_name")?.asString.orEmpty()
-                    val notes = obj.get("body")?.asString.orEmpty().take(400)
-                    val curVer = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-                    val isNewer = latestTag.isNotBlank() && latestTag.removePrefix("v") != curVer.removePrefix("v")
-                    Log.i(TAG, "checkGithubUpdate current=v$curVer latest=$latestTag newer=$isNewer")
-                    runOnUiThread {
-                        if (isNewer) {
-                            AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                                .setTitle("发现新版本 $latestTag (当前 v$curVer)")
-                                .setMessage(notes.ifBlank { "前往 github.com/qaqmin/doutelly/releases 下载最新正式版。" })
-                                .setPositiveButton("知道了", null)
-                                .show()
-                        } else {
-                            Toast.makeText(this@MainActivity, "当前已是最新版本 (v$curVer)", Toast.LENGTH_LONG).show()
-                        }
-                    }
+    private fun checkGithubUpdateWithOta() {
+        Toast.makeText(this, "正在检查最新正式版...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val res = OtaUpdater.fetchLatestRelease()
+            res.onFailure { err ->
+                Toast.makeText(this@MainActivity, "检查更新失败：${err.message ?: "网络超时"}", Toast.LENGTH_SHORT).show()
+            }.onSuccess { release ->
+                val curVer = BuildConfig.VERSION_NAME
+                val isNewer = OtaVersionHelper.isNewerVersion(release.tagName, curVer)
+                if (!isNewer) {
+                    Toast.makeText(this@MainActivity, "当前已是最新版本 (v$curVer)", Toast.LENGTH_LONG).show()
+                    return@onSuccess
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "checkGithubUpdate err: ${e.message}")
-                runOnUiThread { Toast.makeText(this@MainActivity, "检查更新超时，请稍后再试", Toast.LENGTH_SHORT).show() }
+                val notes = release.releaseNotes.take(480).ifBlank { "包含性能优化与新特性更新。" }
+                val builder = AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("🚀 发现新版本 ${release.tagName}（当前 v$curVer）")
+                    .setMessage(notes)
+                    .setNegativeButton("暂不更新", null)
+                if (release.apkDownloadUrl.isNotBlank()) {
+                    builder.setPositiveButton("国内镜像一键下载安装") { _, _ ->
+                        startOtaDownloadAndInstall(release)
+                    }
+                } else {
+                    builder.setPositiveButton("知道了", null)
+                }
+                builder.show()
             }
+        }
+    }
+
+    private fun startOtaDownloadAndInstall(release: OtaReleaseInfo) {
+        val statusTv = TextView(this).apply {
+            text = "正在连接国内加速节点..."
+            setTextColor(Color.WHITE)
+            setPadding(40, 28, 40, 28)
+            textSize = 15f
+        }
+        val dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("正在下载 ${release.tagName}")
+            .setView(statusTv)
+            .setCancelable(false)
+            .create()
+        dlg.show()
+
+        lifecycleScope.launch {
+            val res = OtaUpdater.downloadApkWithMirrors(this@MainActivity, release) { pct, src ->
+                runOnUiThread {
+                    statusTv.text = "下载节点：$src\n当前进度：$pct%"
+                }
+            }
+            dlg.dismiss()
+            res.onFailure { err ->
+                Toast.makeText(this@MainActivity, "下载失败：${err.message}", Toast.LENGTH_LONG).show()
+            }.onSuccess { apkFile ->
+                Toast.makeText(this@MainActivity, "下载完成，正在拉起系统安装器...", Toast.LENGTH_SHORT).show()
+                val ok = OtaUpdater.installApk(this@MainActivity, apkFile)
+                if (!ok) {
+                    Toast.makeText(this@MainActivity, "无法自动拉起安装器，请检查安装未知应用权限", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            engine.trimMemory()
         }
     }
 
@@ -1217,8 +1734,6 @@ class MainActivity : AppCompatActivity() {
         danmakuJob?.cancel()
         lanServer.stop()
         player.release()
-        binding.hiddenMainWebView.destroy()
-        binding.hiddenSsoWebView.destroy()
-        binding.hiddenLiveWebView.destroy()
+        engine.destroy()
     }
 }

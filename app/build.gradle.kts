@@ -24,8 +24,8 @@ android {
         applicationId = "com.doutelly.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.2.0"
+        versionCode = 16
+        versionName = "1.6.0"
     }
 
     signingConfigs {
@@ -77,6 +77,10 @@ android {
         viewBinding = true
         buildConfig = true
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -99,4 +103,7 @@ dependencies {
     implementation("androidx.media3:media3-datasource:1.9.3")
     implementation("androidx.media3:media3-datasource-okhttp:1.9.3")
     implementation("androidx.media3:media3-exoplayer-hls:1.9.3")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

@@ -2,10 +2,12 @@ package com.doutelly.tv.player
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -28,6 +30,7 @@ import androidx.media3.ui.PlayerView
 import com.doutelly.tv.engine.DouyinWebEngine
 import com.doutelly.tv.model.DouyinLiveRoom
 import com.doutelly.tv.model.DouyinVideo
+import com.doutelly.tv.model.LiveStreamLine
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.Executors
@@ -37,28 +40,54 @@ import java.util.concurrent.TimeUnit
 class DouyinPlayerController(
     private val context: Context,
     private val playerView: PlayerView,
+    private val lowRamMode: Boolean = false,
     private val onVideoEnded: () -> Unit,
-    private val onStateChanged: (status: String, decoderInfo: String) -> Unit
+    private val onStateChanged: (status: String, decoderInfo: String) -> Unit,
+    private val onDecoderNotice: (String) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "DouyinPlayer"
         private const val PREFETCH_BYTES = 1_500_000L
-        private const val MAX_CACHE_BYTES = 80L * 1024L * 1024L
+        private const val MAX_CACHE_BYTES_NORMAL = 80L * 1024L * 1024L
+        private const val MAX_CACHE_BYTES_LOW_RAM = 24L * 1024L * 1024L
+        val SPEED_STEPS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     }
+
+    private val isAllwinner: Boolean = DecoderWatchdog.isAllwinnerDevice(
+        hardware = Build.HARDWARE.orEmpty(),
+        board = Build.BOARD.orEmpty(),
+        manufacturer = Build.MANUFACTURER.orEmpty(),
+        model = Build.MODEL.orEmpty(),
+        socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.orEmpty() else ""
+    )
+
+    private val watchdog = DecoderWatchdogState(allwinnerDetected = isAllwinner)
 
     private var player: ExoPlayer? = null
     private var currentVideo: DouyinVideo? = null
     private var currentLive: DouyinLiveRoom? = null
     private var isLiveMode: Boolean = false
     private var currentUrls: List<String> = emptyList()
+    private var currentLiveLines: List<LiveStreamLine> = emptyList()
     private var currentUrlIndex: Int = 0
 
-    var useSoftwareDecoder: Boolean = false
-        private set
+    var useSoftwareDecoder: Boolean
+        get() = watchdog.effectiveUseSoftwareDecoder()
+        private set(_) {}
+
+    val isManualSoftwareDecoder: Boolean
+        get() = watchdog.manualSoftwareDecoder
+
     var prefer1080p: Boolean = false
         private set
     var autoNext: Boolean = true
     var activeDecoderName: String = "硬解"
+        private set
+
+    var playbackSpeed: Float = 1.0f
+        private set
+    private var speedBeforeBoost: Float = 1.0f
+    var isTempSpeedBoostActive: Boolean = false
         private set
 
     private val prefetchExecutor = Executors.newSingleThreadExecutor()
@@ -78,9 +107,10 @@ class DouyinPlayerController(
 
     private val simpleCache: SimpleCache by lazy {
         val dir = File(context.cacheDir, "douyin_media_cache")
+        val maxBytes = if (lowRamMode) MAX_CACHE_BYTES_LOW_RAM else MAX_CACHE_BYTES_NORMAL
         SimpleCache(
             dir,
-            LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES),
+            LeastRecentlyUsedCacheEvictor(maxBytes),
             StandaloneDatabaseProvider(context)
         )
     }
@@ -105,12 +135,16 @@ class DouyinPlayerController(
     }
 
     fun init(preferSoftware: Boolean = false) {
-        useSoftwareDecoder = preferSoftware
+        watchdog.setManualSoftwareDecoder(preferSoftware)
+        rebuildPlayer(useSw = watchdog.effectiveUseSoftwareDecoder())
+    }
+
+    private fun rebuildPlayer(useSw: Boolean) {
         releasePlayerOnly()
 
         val renderersFactory = DefaultRenderersFactory(context).apply {
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
-            if (preferSoftware) {
+            if (useSw) {
                 setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
                     val all = MediaCodecSelector.DEFAULT.getDecoderInfos(
                         mimeType, requiresSecureDecoder, requiresTunnelingDecoder
@@ -127,13 +161,10 @@ class DouyinPlayerController(
             }
         }
 
+        val minBuf = if (lowRamMode) 6_000 else 10_000
+        val maxBuf = if (lowRamMode) 16_000 else 30_000
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                10_000,
-                30_000,
-                400,
-                1_000
-            )
+            .setBufferDurationsMs(minBuf, maxBuf, 400, 1_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -143,14 +174,20 @@ class DouyinPlayerController(
             .build()
 
         exo.repeatMode = if (autoNext) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
+        if (!isLiveMode && playbackSpeed != 1.0f) {
+            exo.playbackParameters = PlaybackParameters(playbackSpeed)
+        }
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_BUFFERING -> onStateChanged("缓冲中...", activeDecoderName)
-                    Player.STATE_READY -> onStateChanged(
-                        if (exo.isPlaying) (if (isLiveMode) "直播中" else "播放中") else "已暂停",
-                        activeDecoderName
-                    )
+                    Player.STATE_READY -> {
+                        watchdog.onHealthyPlaybackTick()
+                        onStateChanged(
+                            if (exo.isPlaying) (if (isLiveMode) "直播中" else "播放中") else "已暂停",
+                            activeDecoderName
+                        )
+                    }
                     Player.STATE_ENDED -> {
                         if (!isLiveMode && autoNext) onVideoEnded()
                     }
@@ -169,8 +206,13 @@ class DouyinPlayerController(
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    val q = if (prefer1080p) "1080P" else "720P"
-                    val tag = "${videoSize.width}×${videoSize.height} · $q · ${if (useSoftwareDecoder) "软解" else "硬解"}"
+                    val q = if (isLiveMode) currentLiveLineLabel() else (if (prefer1080p) "1080P" else "720P")
+                    val decTag = when {
+                        watchdog.manualSoftwareDecoder -> "软解"
+                        watchdog.tempSoftwareFallbackActive -> "软解(自动护航)"
+                        else -> "硬解"
+                    }
+                    val tag = "${videoSize.width}×${videoSize.height} · $q · $decTag"
                     activeDecoderName = tag
                     onStateChanged(
                         if (exo.isPlaying) (if (isLiveMode) "直播中" else "播放中") else "就绪",
@@ -180,26 +222,34 @@ class DouyinPlayerController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Log.w(TAG, "Player error on url[$currentUrlIndex]: ${error.errorCodeName} - ${error.message}")
-                if (currentUrlIndex + 1 < currentUrls.size) {
-                    currentUrlIndex++
-                    Log.i(TAG, "Trying fallback url[$currentUrlIndex]: ${currentUrls[currentUrlIndex].take(90)}")
-                    if (isLiveMode) {
-                        playLiveUrlInternal(currentUrls[currentUrlIndex])
-                    } else {
-                        playUrlInternal(currentUrls[currentUrlIndex])
+                val kind = DecoderWatchdog.classifyException(error)
+                Log.w(TAG, "Player error[$kind] on url[$currentUrlIndex/${currentUrls.size}]: ${error.errorCodeName} - ${error.message}")
+                val hasMoreUrls = currentUrlIndex + 1 < currentUrls.size
+                when (watchdog.onPlaybackError(kind, hasMoreUrls)) {
+                    WatchdogRecoveryAction.TRY_NEXT_URL -> {
+                        currentUrlIndex++
+                        Log.i(TAG, "Trying fallback url[$currentUrlIndex]: ${currentUrls[currentUrlIndex].take(90)}")
+                        if (isLiveMode) {
+                            playLiveUrlInternal(currentUrls[currentUrlIndex])
+                        } else {
+                            playUrlInternal(currentUrls[currentUrlIndex])
+                        }
                     }
-                } else if (!useSoftwareDecoder) {
-                    Log.i(TAG, "All URLs failed on HW, retrying with SW decoder")
-                    useSoftwareDecoder = true
-                    init(preferSoftware = true)
-                    if (isLiveMode) {
-                        currentLive?.let { playLiveRoom(it) }
-                    } else {
-                        currentVideo?.let { playVideo(it) }
+                    WatchdogRecoveryAction.TEMP_FALLBACK_TO_SW -> {
+                        Log.i(TAG, "Decoder error detected — temporary SW fallback for current item only")
+                        onDecoderNotice("检测到硬解异常，本条已自动切软解护航（下条恢复硬解）")
+                        val resumePos = if (!isLiveMode) exo.currentPosition.coerceAtLeast(0L) else 0L
+                        rebuildPlayer(useSw = true)
+                        replayCurrentAt(resumePos)
                     }
-                } else {
-                    onStateChanged("播放失败: ${error.errorCodeName}", activeDecoderName)
+                    WatchdogRecoveryAction.FAIL_VISIBLE -> {
+                        val hint = if (kind == PlaybackErrorKind.NETWORK_OR_SOURCE) {
+                            "线路受限/失效 (${error.errorCodeName})"
+                        } else {
+                            "播放失败: ${error.errorCodeName}"
+                        }
+                        onStateChanged(hint, activeDecoderName)
+                    }
                 }
             }
         })
@@ -211,7 +261,7 @@ class DouyinPlayerController(
                 initializedTimestampMs: Long,
                 initializationDurationMs: Long
             ) {
-                Log.i(TAG, "Video decoder initialized: $decoderName (${initializationDurationMs}ms)")
+                Log.i(TAG, "Video decoder initialized: $decoderName (${initializationDurationMs}ms) allwinner=$isAllwinner")
             }
 
             override fun onVideoInputFormatChanged(
@@ -221,15 +271,65 @@ class DouyinPlayerController(
             ) {
                 Log.i(TAG, "Video format: ${format.width}x${format.height} @ ${format.frameRate}fps bitrate=${format.bitrate} codec=${format.codecs}")
             }
+
+            override fun onDroppedVideoFrames(
+                eventTime: AnalyticsListener.EventTime,
+                droppedFrames: Int,
+                elapsedMs: Long
+            ) {
+                if (watchdog.onDroppedFrames(droppedFrames)) {
+                    Log.w(TAG, "Dropped-frame storm ($droppedFrames frames in ${elapsedMs}ms) -> auto SW fallback")
+                    onDecoderNotice("检测到硬解严重掉帧，已自动切换软解护航")
+                    val resumePos = if (!isLiveMode) exo.currentPosition.coerceAtLeast(0L) else 0L
+                    playerView.post {
+                        rebuildPlayer(useSw = true)
+                        replayCurrentAt(resumePos)
+                    }
+                }
+            }
+
+            override fun onVideoCodecError(
+                eventTime: AnalyticsListener.EventTime,
+                videoCodecError: Exception
+            ) {
+                Log.w(TAG, "VideoCodecError: ${videoCodecError.message}")
+                if (watchdog.onVideoCodecError()) {
+                    onDecoderNotice("硬解码器报错，本条已自动切软解防绿屏")
+                    val resumePos = if (!isLiveMode) exo.currentPosition.coerceAtLeast(0L) else 0L
+                    playerView.post {
+                        rebuildPlayer(useSw = true)
+                        replayCurrentAt(resumePos)
+                    }
+                }
+            }
         })
 
         player = exo
         playerView.player = exo
     }
 
+    private fun replayCurrentAt(positionMs: Long) {
+        if (isLiveMode) {
+            currentUrls.getOrNull(currentUrlIndex)?.let { playLiveUrlInternal(it) }
+                ?: currentLive?.let { playLiveRoom(it) }
+        } else {
+            val url = currentUrls.getOrNull(currentUrlIndex)
+            if (url != null) {
+                playUrlInternal(url, seekToMs = positionMs)
+            } else {
+                currentVideo?.let { playVideo(it) }
+            }
+        }
+    }
+
     fun playVideo(video: DouyinVideo) {
+        if (watchdog.onNewMediaItem()) {
+            Log.i(TAG, "Restoring HW decoder for next video")
+            rebuildPlayer(useSw = false)
+        }
         isLiveMode = false
         currentLive = null
+        currentLiveLines = emptyList()
         currentVideo = video
         currentUrls = video.buildPlayUrls(prefer1080p)
         currentUrlIndex = 0
@@ -241,11 +341,16 @@ class DouyinPlayerController(
     }
 
     fun playLiveRoom(room: DouyinLiveRoom) {
+        if (watchdog.onNewMediaItem()) {
+            Log.i(TAG, "Restoring HW decoder for next live room")
+            rebuildPlayer(useSw = false)
+        }
         isLiveMode = true
         currentVideo = null
         currentLive = room
         try { activeCacheWriter?.cancel() } catch (_: Exception) {}
-        currentUrls = room.buildStreamUrls(prefer1080p)
+        currentLiveLines = room.buildStreamLines(prefer1080p)
+        currentUrls = currentLiveLines.map { it.url }
         currentUrlIndex = 0
         if (currentUrls.isEmpty()) {
             onStateChanged("无可用直播流地址", activeDecoderName)
@@ -254,8 +359,19 @@ class DouyinPlayerController(
         playLiveUrlInternal(currentUrls[0])
     }
 
+    fun switchLiveStreamLine(): String? {
+        if (!isLiveMode || currentLiveLines.size <= 1) return null
+        currentUrlIndex = (currentUrlIndex + 1) % currentLiveLines.size
+        val line = currentLiveLines[currentUrlIndex]
+        playLiveUrlInternal(line.url)
+        return line.label
+    }
+
+    fun currentLiveLineLabel(): String =
+        currentLiveLines.getOrNull(currentUrlIndex)?.label ?: "原画"
+
     fun prefetchVideo(video: DouyinVideo?) {
-        if (video == null || isLiveMode) return
+        if (lowRamMode || video == null || isLiveMode) return
         val url = video.buildPlayUrls(prefer1080p).firstOrNull() ?: return
         if (url == lastPrefetchedUrl) return
         lastPrefetchedUrl = url
@@ -278,12 +394,14 @@ class DouyinPlayerController(
         }
     }
 
-    private fun playUrlInternal(url: String) {
+    private fun playUrlInternal(url: String, seekToMs: Long = 0L) {
         val exo = player ?: return
         Log.i(TAG, "Playing URL: ${url.take(110)}")
         exo.repeatMode = if (autoNext) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
+        exo.playbackParameters = PlaybackParameters(playbackSpeed)
         exo.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
         exo.prepare()
+        if (seekToMs > 0L) exo.seekTo(seekToMs)
         exo.playWhenReady = true
     }
 
@@ -291,6 +409,7 @@ class DouyinPlayerController(
         val exo = player ?: return
         Log.i(TAG, "Playing LIVE URL: ${url.take(120)}")
         exo.repeatMode = Player.REPEAT_MODE_OFF
+        exo.playbackParameters = PlaybackParameters(1.0f)
         val item = MediaItem.fromUri(Uri.parse(url))
         val source = if (url.contains(".m3u8", ignoreCase = true)) {
             HlsMediaSource.Factory(liveUpstreamFactory).createMediaSource(item)
@@ -313,6 +432,33 @@ class DouyinPlayerController(
         }
     }
 
+    fun setPlaybackSpeed(speed: Float): Float {
+        val clamped = speed.coerceIn(0.5f, 2.5f)
+        playbackSpeed = clamped
+        if (!isLiveMode) {
+            player?.playbackParameters = PlaybackParameters(clamped)
+        }
+        return clamped
+    }
+
+    fun cyclePlaybackSpeed(): Float {
+        val idx = SPEED_STEPS.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.05f }
+        val next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.size]
+        return setPlaybackSpeed(next)
+    }
+
+    fun setTempSpeedBoost(active: Boolean) {
+        if (isLiveMode) return
+        if (active && !isTempSpeedBoostActive) {
+            speedBeforeBoost = playbackSpeed
+            isTempSpeedBoostActive = true
+            player?.playbackParameters = PlaybackParameters(2.0f)
+        } else if (!active && isTempSpeedBoostActive) {
+            isTempSpeedBoostActive = false
+            player?.playbackParameters = PlaybackParameters(speedBeforeBoost)
+        }
+    }
+
     fun seekBy(deltaMs: Long): Pair<Long, Long> {
         if (isLiveMode) return 0L to 0L
         val exo = player ?: return 0L to 0L
@@ -326,14 +472,12 @@ class DouyinPlayerController(
     }
 
     fun toggleDecoderMode(): Boolean {
-        useSoftwareDecoder = !useSoftwareDecoder
-        init(preferSoftware = useSoftwareDecoder)
-        if (isLiveMode) {
-            currentLive?.let { playLiveRoom(it) }
-        } else {
-            currentVideo?.let { playVideo(it) }
-        }
-        return useSoftwareDecoder
+        val nextManualSw = !watchdog.manualSoftwareDecoder
+        watchdog.setManualSoftwareDecoder(nextManualSw)
+        val resumePos = if (!isLiveMode) currentPositionMs().coerceAtLeast(0L) else 0L
+        rebuildPlayer(useSw = nextManualSw)
+        replayCurrentAt(resumePos)
+        return nextManualSw
     }
 
     fun toggleQualityMode(): Boolean {
